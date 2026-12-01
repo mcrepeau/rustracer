@@ -6,7 +6,7 @@ A physically-based path tracer built in Rust. It simulates how light actually be
 
 ## Example output
 
-![Round brilliant diamond rendered from its IGI grading report](examples/render_lg702531654_round_brilliant_1502spp.png)
+![Round brilliant diamond rendered from its IGI grading report](examples/render_lg702531654_round_brilliant_2000spp.png)
 
 `examples/702531654.pdf` (IGI cert) -> `py report_to_toml.py examples/702531654.pdf -o examples/702531654.toml`
 -> `target/release/rustracer.exe --render --scene examples/702531654.toml --preset final --width 1280 --height 720 --output out.png`
