@@ -602,6 +602,12 @@ impl Hittable for BvhTree {
     }
 
     fn photon_bounds(&self) -> Option<Aabb> { self.photon_bbox }
+
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        self.objects.iter()
+            .filter_map(|o| o.caustic_caster_bounds())
+            .reduce(|a, b| Aabb::surrounding(&a, &b))
+    }
 }
 
 #[cfg(test)]

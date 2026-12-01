@@ -78,6 +78,12 @@ impl Hittable for UniformScale {
             Aabb::new(self.factor * bb.min, self.factor * bb.max)
         })
     }
+
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        self.object.caustic_caster_bounds().map(|bb| {
+            Aabb::new(self.factor * bb.min, self.factor * bb.max)
+        })
+    }
 }
 
 
@@ -130,6 +136,12 @@ impl Hittable for Translate {
 
     fn photon_bounds(&self) -> Option<Aabb> {
         self.object.photon_bounds().map(|bb| {
+            Aabb::new(bb.min + self.offset, bb.max + self.offset)
+        })
+    }
+
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        self.object.caustic_caster_bounds().map(|bb| {
             Aabb::new(bb.min + self.offset, bb.max + self.offset)
         })
     }
@@ -274,6 +286,10 @@ impl Hittable for Rotate {
     fn bounding_box(&self) -> Option<Aabb> { self.bbox }
 
     fn photon_bounds(&self) -> Option<Aabb> { self.photon_bbox }
+
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        self.object.caustic_caster_bounds().map(|bb| rotated_aabb(&self.fwd, &bb))
+    }
 }
 
 #[cfg(test)]

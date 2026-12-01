@@ -325,6 +325,7 @@ pub struct Dielectric {
 }
 
 impl Material for Dielectric {
+    fn casts_caustics(&self) -> bool { true }
     fn scatter(&self, r_in: &Ray, rec: &HitRecord<'_>, rng: &mut dyn RngCore) -> Option<ScatterRecord> {
         let (direction, _) = dielectric_boundary(self.ir, r_in, rec, rng);
         Some(ScatterRecord { attenuation: Color::new(1.0, 1.0, 1.0), ray: Ray::scatter_from(rec.p, direction, r_in), skip_pdf: true })
@@ -367,6 +368,7 @@ impl Default for SpectralDielectric {
 }
 
 impl Material for SpectralDielectric {
+    fn casts_caustics(&self) -> bool { true }
     fn scatter(&self, r_in: &Ray, rec: &HitRecord<'_>, rng: &mut dyn RngCore) -> Option<ScatterRecord> {
         let ior = cauchy_ior(r_in.wavelength, self.cauchy_b, self.cauchy_c);
         let (direction, reflected) = dielectric_boundary(ior, r_in, rec, rng);
@@ -446,6 +448,7 @@ impl SpectralMetal {
 const METAL_SAMPLES: usize = 13;
 
 impl Material for SpectralMetal {
+    fn casts_caustics(&self) -> bool { true }
     fn scatter(&self, r_in: &Ray, rec: &HitRecord<'_>, rng: &mut dyn RngCore) -> Option<ScatterRecord> {
         let n     = rec.normal;
         let wo    = (-r_in.direction).unit();
