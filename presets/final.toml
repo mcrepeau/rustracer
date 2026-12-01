@@ -8,3 +8,4 @@
 samples = 256
 denoise = 0.8
 firefly_clamp = 0
+tonemapper = "aces"   # deeper blacks + brighter glints than AgX for gem stills
