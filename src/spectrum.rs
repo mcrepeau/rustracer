@@ -129,16 +129,18 @@ const FIRE_LUMA_POW: f32 = 0.5;
 const FIRE_LUMA_FLOOR: f32 = 0.08;
 
 /// Desaturate the fire tint toward its own luminance: 0 = full spectral hue,
-/// 1 = achromatic. Default 0.5 (measured: kills the lavender caustic cast while
-/// keeping visible fire; 0.85 reads as plain glass). Read once from the FIRE_DESAT env var so
-/// the amount can be swept without recompiling. Per-channel renormalisation in
-/// `fire_norms` keeps E_lambda[fire] = (1,1,1) for any value.
+/// 1 = achromatic. Default 0.6 (measured on LG702531654 final renders: 0.5 still
+/// leaves a faint lavender cast on the crown, 0.6 removes it while keeping
+/// discrete fire flashes, 0.8+ reads as plain glass). Read once from the
+/// FIRE_DESAT env var so the amount can be swept without recompiling.
+/// Per-channel renormalisation in `fire_norms` keeps E_lambda[fire] = (1,1,1)
+/// for any value.
 fn fire_desat() -> f32 {
     static D: OnceLock<f32> = OnceLock::new();
     *D.get_or_init(|| {
         std::env::var("FIRE_DESAT").ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(0.5_f32)  // default 0.5: keeps subtle fire, removes the violet cast (0 = full hue, 1 = achromatic)
+            .unwrap_or(0.6_f32)  // default 0.6: keeps discrete fire flashes, removes the violet cast (0 = full hue, 1 = achromatic)
             .clamp(0.0_f32, 1.0_f32)
     })
 }

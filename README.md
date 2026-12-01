@@ -28,32 +28,83 @@ Optional `denoise` cargo feature (OIDN, bundles its own binaries — no system i
 cargo build --release --features denoise
 ```
 
-### Headless render options
+### Settings files: `renderer.toml`, `--config`, `--preset`
+
+Render defaults live in a TOML file instead of a long command line. Precedence (lowest to
+highest): **built-in defaults < `renderer.toml` (auto-loaded from the working directory) or
+`--config PATH` < `--preset NAME` (= `presets/NAME.toml`) < explicit CLI flags.** So put your
+usual look in `renderer.toml` once, then render a series with almost no flags:
+
+```toml
+# renderer.toml — every key optional; unknown keys are ignored (e.g. `denoise` without the feature)
+samples = 64
+denoise = 1.0            # needs --features denoise
+optics = "strong"        # off | gentle | strong
+exposure = 1.15
+firefly_clamp = 8.0
+firefly_floor = 5.0
+aperture = 0.06
+focus_dist = 5.6651
+vignette = 0.40
+distortion = 0.05
+adaptive = false
+convergence_pct = 99.0
+min_samples = 128
+no_photon_map = false
+width = 960
+height = 600
+output = "out.png"
+scene = "scenes/702531654_lifestyle.toml"
+frames = 1
+spin = 0.0
+tonemapper = "agx"       # agx | aces
+```
+
+```sh
+rustracer --render --scene scenes/702531654_lifestyle.toml --preset lifestyle --output lifestyle.png
+# logs "Config: presets/lifestyle.toml  (preset lifestyle)"; any explicit flag still wins, e.g. --samples 8
+```
+
+### Presets (shipped as readable files in `presets/`)
+
+| `--preset` | File | What it is |
+|---|---|---|
+| `preview` | `presets/preview.toml` | 16 spp + OIDN 0.6 — fast iteration (~0.4 s at 640x400) |
+| `final` | `presets/final.toml` | 64 spp + OIDN 1.0 — shipping stills |
+| `reference` | `presets/reference.toml` | adaptive, 99% convergence, min 128 spp, cap 4096 spp, raw — ground truth for A/B |
+| `lifestyle` | `presets/lifestyle.toml` | final + `exposure = 1.15` + `optics = "strong"` — the phone-photo look (pair with `report_to_toml.py --lifestyle`) |
+
+Add your own by dropping a file in `presets/` (or anywhere, via `--config PATH`).
+
+Scene presets vs render presets stay separate on purpose: `report_to_toml.py --lifestyle`
+writes *staging* into the generated scene TOML (world content — floor, backdrop, bounce
+lights), while `presets/*.toml` hold *renderer* settings (spp, optics, exposure). They compose — generate the scene with `--lifestyle`, shoot it with
+`--preset lifestyle` — and they don't mix because one describes the world, the other
+the camera and the compute.
+
+### Headless render options (CLI)
 
 ```
---scene <path.toml>  scene file (default: scenes/scene.toml)
+--scene <path.toml>  scene file (default: scenes/scene.toml, or renderer.toml `scene`)
+--config <path.toml> settings file (default: ./renderer.toml when present)
+--preset <name>      presets/<name>.toml (see table above)
 --samples <n>        samples per pixel (default: scene maximum; with --adaptive, the hard SPP cap)
---preset <name>      measured recipes: preview = 16 spp + OIDN 0.6, final = 64 spp + OIDN 1.0,
-                     reference = adaptive, cap 4096 spp, raw.  Explicit flags override the preset.
---width/--height     output size in pixels (default: 1200x800)
+--width/--height     output size in pixels (default: 1080x1080, square — the gem is centred)
 --exposure <f>       exposure multiplier (default: 1.0)
 --output <path>      output PNG path, or a directory in animation mode (default: auto-generated)
 --tonemapper <name>  agx or aces (default: agx)
 --adaptive           adaptive sampling: run until the convergence target is reached
---convergence <pct>  convergence target in % (default: 99.0; requires --adaptive)
---min-samples <n>    minimum SPP before any pixel may be marked converged (default: 128; requires --adaptive)
+--optics <name>      lens-look recipe: off / gentle / strong (config key `optics`)
 --frames <n>         render only the first N frames of a scene animation; 1 = single still (default: all)
---spin <deg>         override every [[gems]] spin (static rotation about the gem's own axis); render one crisp still per angle
---no-photon-map      disable caustic photon map (faster, no caustics)
---firefly <f>        firefly clamp multiplier vs running mean (default 8.0; 0 = off)
---firefly-floor <f>  absolute luminance floor of the clamp threshold (default 5.0)
---aperture <f>       override scene camera aperture (0 = pinhole; macro DOF ~ 0.02-0.06)
---focus-dist <f>     override scene camera focus distance (scene units)
---vignette <f>       lens vignetting, corner falloff fraction (default 0; ~0.2-0.35 gentle)
---distortion <k>     faint barrel distortion (default 0; ~0.02-0.05)
---optics <name>      lens-look recipe: off / gentle / strong (explicit flags override)
+--spin <deg>         override every [[gems]] spin; render one crisp still per angle
 --denoise [strength] run OIDN after render; optional blend in [0.0, 1.0] (default: 1.0; requires the denoise feature)
 ```
+
+Advanced flags, still accepted on the CLI but meant for `renderer.toml` (config keys in
+parentheses): `--firefly` / `--firefly-floor` (`firefly_clamp` / `firefly_floor`),
+`--aperture` / `--focus-dist` / `--vignette` / `--distortion` (`aperture` / `focus_dist` /
+`vignette` / `distortion`), `--convergence` / `--min-samples` (`convergence_pct` /
+`min_samples`), `--no-photon-map` (`no_photon_map = true`).
 
 Recommended workflow: render once with `--preset reference`, iterate with `--preset preview`, ship with
 `--preset final`, and check the result with `render_qa.py` (see Tools below).
@@ -72,6 +123,15 @@ usually invisible and keeps interactive previews clean.
   remove the speckles instead. Lower values (e.g. `--firefly 16`) only if you render raw without
   the denoiser.
 - `spin_stills.py --firefly <f>` forwards the flag to every still of a spin series.
+
+### Caustics (photon map)
+
+The path tracer uses NEE for direct light plus a photon map for caustics (light that
+reaches a diffuse surface through specular bounces, e.g. through a gem). The photon-map
+caustics use a *progressive gather radius*: the Epanechnikov kernel shrinks as
+`sqrt(64 / (64 + spp))` over the accumulated samples, so the caustic sharpens as the
+render converges instead of staying blurred at the base `gather_radius`. Energy is
+conserved — the kernel normaliser is rescaled for the effective radius.
 
 ### Camera optics (macro look)
 
@@ -92,6 +152,24 @@ rustracer --render --scene scenes/702531654.toml --preset final --width 1600 --h
 to every still of a spin series. Defaults are off, so existing scenes render unchanged
 unless you ask for optics. Note: add `--frames 1` for a single still — without it the
 scene's `[animation.orbit]` renders the camera turntable into a directory.
+
+### Lifestyle staging (hand-held photo look)
+
+`report_to_toml.py --lifestyle` emits the same stone staged like a phone photo
+(per-stone scenes are gitignored, so regenerate rather than commit them):
+
+```
+py report_to_toml.py examples/702531654.pdf --lifestyle -o scenes/702531654_lifestyle.toml
+rustracer --render --scene scenes/702531654_lifestyle.toml --preset lifestyle --frames 1 --width 960 --height 600 --output lifestyle.png
+```
+
+The flag swaps the white sweep for a dark gradient backdrop, the floor for a dark
+matte disk (at the default camera pitch the frame is all floor, so the floor
+material sets the mood), drops the grey chart card, and adds two warm skin-tone
+"bounce card" area lights: one upper-left for a soft warm pool on the floor, one
+low front-right just outside the frame so its reflection lands in the pavilion —
+the skin reflection of a hand-held shot. `--optics strong` adds the shallow depth
+of field. The product look (white sweep, metallic disk) stays the default.
 
 ## Controls
 
@@ -158,7 +236,7 @@ Path tracing works by sending many rays from the camera into the scene. Each ray
 Most path tracers work entirely in RGB — red, green, and blue channels. This tracer optionally goes further by simulating actual wavelengths of light, which enables physically correct phenomena that RGB cannot reproduce.
 
 - **Hero-wavelength spectral rendering** — one wavelength λ (between 380 and 700 nm) is sampled per camera ray and tracked through all bounces. The final colour is reconstructed using the CIE 1931 colour matching functions.
-- **SpectralDielectric** — glass whose refractive index depends on wavelength (Cauchy equation: `n(λ) = B + C/λ²`). Different colours bend by different amounts, and at the first dispersive *refraction* the luminance-weighted CMF tint `spectral_fire_rgb(λ)` is folded into the throughput (applied once per path; external Fresnel reflection stays white), producing chromatic aberration, diamond fire, and rainbow caustics. The tint is weighted by ȳ(λ)^0.5 so violet fire is dimmer than green/yellow — dispersed white light stays white on average but reads as a balanced rainbow, not purple. Gem presets use physical constants (diamond nD 2.417, nF−nC ≈ 0.044). The fire tint is desaturated 50% toward its own luminance by default (`FIRE_DESAT` env var, 0–1) so dispersed white light stays white on average and the caustic under the culet is neutral instead of lavender, while fine fire remains.
+- **SpectralDielectric** — glass whose refractive index depends on wavelength (Cauchy equation: `n(λ) = B + C/λ²`). Different colours bend by different amounts, and at the first dispersive *refraction* the luminance-weighted CMF tint `spectral_fire_rgb(λ)` is folded into the throughput (applied once per path; external Fresnel reflection stays white), producing chromatic aberration, diamond fire, and rainbow caustics. The tint is weighted by ȳ(λ)^0.5 so violet fire is dimmer than green/yellow — dispersed white light stays white on average but reads as a balanced rainbow, not purple. Gem presets use physical constants (diamond nD 2.417, nF−nC ≈ 0.044). The fire tint is desaturated 60% toward its own luminance by default (`FIRE_DESAT` env var, 0–1; sweep without recompiling) so dispersed white light stays white on average and the caustic under the culet is neutral instead of lavender, while fine fire remains. Measured on LG702531654: 0.5 leaves a faint violet crown cast, 0.6 is the sweet spot, 0.8+ reads as plain glass.
 - **SpectralMetal** — conductor Fresnel reflectance computed from measured IOR data (Johnson & Christy 1972) for gold, copper, and silver.
 
 ### Acceleration

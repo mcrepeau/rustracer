@@ -14,8 +14,8 @@
 name = "LG702531654 ROUND BRILLIANT"
 
 [camera]
-look_from  = [2.8954, 2.6636, -4.9337]
-look_at    = [0.3114, 0.4675, -0.3957]
+look_from  = [2.5840, 2.6111, -4.5380]
+look_at    = [0.0, 0.4150, 0.0]
 vfov       = 20.0
 aperture   = 0.000
 focus_dist = 5.6651
@@ -60,10 +60,10 @@ duration = 4.0   # 96 frames
 
 [animation.orbit]
 center      = [0.0, 0.0, 0.0]    # orbit axis (XZ only; Y comes from `height`)
-radius      = 5.7206              # horizontal distance of look_from
-height      = 2.6636              # look_from y
-look_at     = [0.3114, 0.4675, -0.3957]  # same as the still camera
-start_angle = 149.59              # orbit angle of look_from
-end_angle   = 509.59              # full 360-degree orbit
+radius      = 5.2221              # horizontal distance of look_from
+height      = 2.6111              # look_from y
+look_at     = [0.0, 0.4150, 0.0]  # same as the still camera
+start_angle = 150.34              # orbit angle of look_from
+end_angle   = 510.34              # full 360-degree orbit
 vfov        = 20.0
 focus_dist  = 5.6651

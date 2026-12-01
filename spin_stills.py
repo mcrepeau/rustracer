@@ -8,8 +8,12 @@ move).  N frames -> angular step 360/N degrees.
 Usage:
     py spin_stills.py scenes/625469899.toml                 # 96 stills into renders/625469899_spin/
     py spin_stills.py scenes/625469899.toml -n 48 -o out/spin
-    py spin_stills.py scenes/625469899.toml --preset final --width 1280 --height 720
+    py spin_stills.py scenes/625469899.toml --preset final                     # 1080x1080 stills (square default)
+    py spin_stills.py scenes/625469899.toml --config my_look.toml   # settings file for every still
     py spin_stills.py scenes/625469899.toml --dry-run       # print commands only
+
+Every still is its own rustracer process, so a renderer.toml in the working
+directory is picked up automatically by each one; --config just makes it explicit.
 
 Standard library only.  Afterwards, assemble with the printed ffmpeg command.
 """
@@ -28,9 +32,13 @@ def main():
                     help="number of stills (default 96; angle step = 360/N)")
     ap.add_argument("-o", "--output", default=None,
                     help="output directory (default: renders/<scene>_spin/ at the repo root)")
-    ap.add_argument("--preset", default="final", help="render preset: preview|final (default: final)")
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--preset", default="final",
+                    help="render preset = presets/<name>.toml: preview, final, reference, lifestyle (default: final)")
+    ap.add_argument("--config", default=None,
+                    help="renderer settings file forwarded to every still (CLI flags below still override it)")
+    ap.add_argument("--width", type=int, default=1080,
+                    help="still width (default 1080, square like the renderer default; use 1280x720 for 16:9 video)")
+    ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--samples", type=int, default=None, help="override spp")
     ap.add_argument("--exe", default=None,
                     help="rustracer binary (default: target/release/rustracer.exe)")
@@ -69,6 +77,8 @@ def main():
         cmd = [exe, "--render", "--scene", args.scene, "--spin", "%.6f" % (i * step),
                "--preset", args.preset, "--width", str(args.width), "--height", str(args.height),
                "--frames", "1", "--output", png]
+        if args.config:
+            cmd += ["--config", args.config]
         if args.samples:
             cmd += ["--samples", str(args.samples)]
         if args.denoise:

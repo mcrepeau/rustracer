@@ -1,0 +1,7 @@
+# Preset "reference": ground-truth quality for A/B comparisons.
+# Adaptive sampling until 99% of pixels converge (min 128 spp), hard cap 4096 spp.
+# Slow (raw, no OIDN) — use it to judge whether preview/final are good enough.
+adaptive = true
+min_samples = 128
+convergence_pct = 99.0
+samples = 4096
