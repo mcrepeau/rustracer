@@ -589,11 +589,11 @@ pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights:
 /// Render a single first-hit pass and return flat `f32` buffers suitable for
 /// passing to OIDN as the albedo and normal auxiliary inputs.
 ///
-/// Each buffer has `width * height * 3` elements.  The albedo is the material's
-/// unlit base colour (clamped to [0, 1]); the normal is the world-space shading
-/// normal.  Background pixels carry the sky colour as albedo and a zero normal.
-/// Using pixel centres (no jitter) keeps the buffers essentially noise-free so
-/// OIDN can apply `clean_aux` quality internally.
+/// Each buffer has `width * height * 3` elements.  The normal is the first hit's
+/// world-space shading normal (the front facet), and the albedo is a constant
+/// white for every hit pixel.  Background pixels carry the sky colour as albedo
+/// and a zero normal.  Using pixel centres (no jitter) keeps the buffers
+/// essentially noise-free, so OIDN can run with `clean_aux = true`.
 #[cfg(feature = "denoise")]
 pub fn render_aux_pass(
     width:      u32,
@@ -619,22 +619,19 @@ pub fn render_aux_pass(
             let ray = camera.get_ray(u, v, &mut rng);
 
             // First hit only: its shading normal carries the facet/geometry
-            // edges OIDN needs to avoid blurring across them (a through-specular
-            // chain would replace them with the flat surface behind the glass
-            // and smear the whole stone).  Albedo is the hit's unlit colour;
-            // specular dielectrics return white (constant glass albedo).
+            // edges OIDN needs to keep sharp (a through-specular chain would
+            // replace them with the flat surface behind the glass and smear the
+            // whole stone).  Albedo is constant white for every hit pixel: the
+            // aux stays noise-free and OIDN relies on the normals alone to guard
+            // facet boundaries.
             match world.hit(&ray, 0.001, f32::INFINITY) {
                 None => {
                     let bg = background.eval(ray.direction);
                     ([bg.x.clamp(0.0, 1.0), bg.y.clamp(0.0, 1.0), bg.z.clamp(0.0, 1.0)], [0.0f32; 3])
                 }
                 Some(rec) => {
-                    let alb = rec.mat.albedo_hint(rec.u, rec.v, rec.p);
-                    let n   = rec.mat.shading_normal(&rec);
-                    (
-                        [alb.x.clamp(0.0, 1.0), alb.y.clamp(0.0, 1.0), alb.z.clamp(0.0, 1.0)],
-                        [n.x, n.y, n.z],
-                    )
+                    let n = rec.mat.shading_normal(&rec);
+                    ([1.0f32, 1.0, 1.0], [n.x, n.y, n.z])
                 }
             }
         })
