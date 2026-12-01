@@ -616,40 +616,27 @@ pub fn render_aux_pass(
             // Pixel centre — no jitter — keeps albedo/normal clean.
             let u = (col as f32 + 0.5) / w_denom;
             let v = ((height - 1 - row as u32) as f32 + 0.5) / h_denom;
-            let mut ray = camera.get_ray(u, v, &mut rng);
+            let ray = camera.get_ray(u, v, &mut rng);
 
-            // Trace THROUGH specular (delta) hits — a gem's front facet would
-            // otherwise give OIDN one flat normal across the whole stone and it
-            // would blur everything seen through it.  We stop at the first
-            // non-specular hit and write ITS albedo + shading normal, so OIDN
-            // sees the surface behind the glass with its real geometry edges.
-            // Rays that escape to the background write the bg colour + zero
-            // normal; absorbed/over-long chains keep a white albedo (glass).
-            let mut alb = [1.0f32, 1.0, 1.0];
-            let mut nrm = [0.0f32, 0.0, 0.0];
-            for _ in 0..16 {
-                match world.hit(&ray, 0.001, f32::INFINITY) {
-                    None => {
-                        let bg = background.eval(ray.direction);
-                        alb = [bg.x.clamp(0.0, 1.0), bg.y.clamp(0.0, 1.0), bg.z.clamp(0.0, 1.0)];
-                        nrm = [0.0, 0.0, 0.0];
-                        break;
-                    }
-                    Some(rec) => {
-                        match rec.mat.scatter(&ray, &rec, &mut rng) {
-                            Some(sr) if sr.skip_pdf => { ray = sr.ray; } // specular: keep going
-                            _ => {
-                                let a = rec.mat.albedo_hint(rec.u, rec.v, rec.p);
-                                let n = rec.mat.shading_normal(&rec);
-                                alb = [a.x.clamp(0.0, 1.0), a.y.clamp(0.0, 1.0), a.z.clamp(0.0, 1.0)];
-                                nrm = [n.x, n.y, n.z];
-                                break;
-                            }
-                        }
-                    }
+            // First hit only: its shading normal carries the facet/geometry
+            // edges OIDN needs to avoid blurring across them (a through-specular
+            // chain would replace them with the flat surface behind the glass
+            // and smear the whole stone).  Albedo is the hit's unlit colour;
+            // specular dielectrics return white (constant glass albedo).
+            match world.hit(&ray, 0.001, f32::INFINITY) {
+                None => {
+                    let bg = background.eval(ray.direction);
+                    ([bg.x.clamp(0.0, 1.0), bg.y.clamp(0.0, 1.0), bg.z.clamp(0.0, 1.0)], [0.0f32; 3])
+                }
+                Some(rec) => {
+                    let alb = rec.mat.albedo_hint(rec.u, rec.v, rec.p);
+                    let n   = rec.mat.shading_normal(&rec);
+                    (
+                        [alb.x.clamp(0.0, 1.0), alb.y.clamp(0.0, 1.0), alb.z.clamp(0.0, 1.0)],
+                        [n.x, n.y, n.z],
+                    )
                 }
             }
-            (alb, nrm)
         })
         .collect();
 
