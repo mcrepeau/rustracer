@@ -16,6 +16,11 @@ pub struct Cone {
 }
 
 impl Hittable for Cone {
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        if self.mat.casts_caustics() { self.bounding_box() } else { None }
+    }
+
+
     fn hit(&self, r: &Ray, t_min: f32, t_max: f32) -> Option<HitRecord<'_>> {
         let oc = r.origin - self.center;
         let h  = self.height;

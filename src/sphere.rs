@@ -36,6 +36,11 @@ impl Sphere {
 }
 
 impl Hittable for Sphere {
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        if self.mat.casts_caustics() { self.bounding_box() } else { None }
+    }
+
+
     fn light_area(&self) -> f32 {
         if self.mat.is_emissive() {
             4.0 * std::f32::consts::PI * self.radius * self.radius

@@ -36,6 +36,11 @@ pub trait Material: Send + Sync {
     /// Specular, transmissive, and emissive materials return false (default).
     fn can_receive_caustics(&self) -> bool { false }
 
+    /// True for specular reflective/refractive materials (dielectrics, metals)
+    /// that can CAST caustics.  Used to size the photon-emission disk so photons
+    /// concentrate on the casters instead of the whole scene.  Default false.
+    fn casts_caustics(&self) -> bool { false }
+
     /// True if this material emits light -- makes the host shape NEE-sampleable.
     fn is_emissive(&self) -> bool { false }
 
@@ -107,6 +112,11 @@ pub trait Hittable: Send + Sync {
     /// real geometry; HittableList unions the finite children instead of letting one
     /// proxy poison the whole scene.  Defaults to `bounding_box()`.
     fn photon_bounds(&self) -> Option<Aabb> { self.bounding_box() }
+
+    /// Bounds of the caustic CASTERERS (objects with specular materials) in this
+    /// subtree, used to size the photon-emission disk.  Default None; shapes with
+    /// a material override it, lists/BVH/wrappers union or forward it.
+    fn caustic_caster_bounds(&self) -> Option<Aabb> { None }
 
     /// Returns true if any object is hit in [t_min, t_max].
     /// Faster than hit() for shadow/occlusion tests — exits at the first intersection.
@@ -202,6 +212,19 @@ impl Hittable for HittableList {
         let mut result: Option<Aabb> = None;
         for obj in &self.objects {
             if let Some(b) = obj.photon_bounds() {
+                result = Some(match result {
+                    None => b,
+                    Some(prev) => Aabb::surrounding(&prev, &b),
+                });
+            }
+        }
+        result
+    }
+
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        let mut result: Option<Aabb> = None;
+        for obj in &self.objects {
+            if let Some(b) = obj.caustic_caster_bounds() {
                 result = Some(match result {
                     None => b,
                     Some(prev) => Aabb::surrounding(&prev, &b),

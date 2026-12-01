@@ -49,6 +49,11 @@ impl Triangle {
 }
 
 impl Hittable for Triangle {
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        if self.mat.casts_caustics() { self.bounding_box() } else { None }
+    }
+
+
     fn light_area(&self) -> f32 {
         if self.mat.is_emissive() { self.area } else { 0.0 }
     }

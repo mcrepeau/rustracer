@@ -37,6 +37,11 @@ impl InfinitePlane {
 }
 
 impl Hittable for InfinitePlane {
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        if self.mat.casts_caustics() { self.bounding_box() } else { None }
+    }
+
+
     fn hit(&self, r: &Ray, t_min: f32, t_max: f32) -> Option<HitRecord<'_>> {
         let denom = self.normal.dot(r.direction);
         if !(denom.abs() >= 1e-8) { return None; } // NaN-safe: NaN fails the >=, so we return None

@@ -418,8 +418,8 @@ def render_toml(f, args):
     if not args.no_caustics:
         lines.append("[caustics]")
         lines.append("enabled       = true")
-        lines.append("gather_radius = %.5g" % (0.12 * w_mm * scale))
-        lines.append("num_photons   = 2000000")
+        lines.append("gather_radius = %.5g" % (0.03 * w_mm * scale))
+        lines.append("num_photons   = 8000000")
         lines.append("")
 
     if not args.no_animation:

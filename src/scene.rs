@@ -50,21 +50,13 @@ impl SceneData {
                 PhotonMap::build(world.as_ref(), sun_dir, sun_color, n, r)
             ));
         } else if let Some(em) = self.background.env() {
-            // No sun and no area light: emit photons from a directional disk
-            // facing a bright direction importance-sampled from the env map's
-            // luminance CDF (fixed seed -> deterministic map). For the studio
-            // light-tent map this lands on the overhead key glow.
-            use rand::SeedableRng;
-            let mut rng = rand::rngs::SmallRng::seed_from_u64(0xC0FFEE);
-            let mut dir = Vec3::new(0.0, 1.0, 0.0);
-            for _ in 0..8 {
-                let (d, _) = em.sample_dir(&mut rng);
-                dir = dir + d;
-            }
-            let dir   = dir.unit();
-            let color = em.sample(dir) * std::f32::consts::PI;
+            // Env map is the only light source: emit photons with directions
+            // importance-sampled from the env map's luminance CDF, so they
+            // concentrate on the real bright sources (softboxes) with the right
+            // per-photon power — a single fixed direction can land between
+            // softboxes and carry almost no power.
             self.photon_map = Some(Arc::new(
-                PhotonMap::build(world.as_ref(), dir, color, n, r)
+                PhotonMap::build_env(world.as_ref(), em, n, r)
             ));
         } else if let Some((origin, u, v, color)) = self.caustic_quad {
             self.photon_map = Some(Arc::new(
