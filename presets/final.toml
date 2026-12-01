@@ -1,8 +1,10 @@
-# Preset "final": shipping still quality. 64 spp + full OIDN.
-# Measured on the gem scene (640x400): 32 spp + OIDN reached 33 dB PSNR vs the raw
-# adaptive reference in ~0.4 s; 64 spp + OIDN 1.0 is the low-noise default for output.
+# Preset "final": shipping still quality. 256 spp + OIDN 0.8, firefly clamp OFF.
+# The clamp (default 8x running mean) clips gem glints -- a diamond's sparkle looks
+# like fireflies to it -- so finals render with firefly_clamp = 0 and rely on spp +
+# a partial denoise blend instead. 256 spp keeps 1080x1080 stills in the ~1 min range;
+# bump to 512 for hero shots. (20 dB+ PSNR vs the raw adaptive reference.)
 # `denoise` needs the denoise feature (cargo build --release --features denoise);
-# without the feature this key is ignored and the render is raw (raise --firefly off
-# via renderer.toml firefly_clamp = 0 if you denoise externally).
-samples = 128
-denoise = 1.0
+# without the feature this key is ignored and the render is raw.
+samples = 256
+denoise = 0.8
+firefly_clamp = 0

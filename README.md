@@ -70,7 +70,7 @@ rustracer --render --scene scenes/702531654_lifestyle.toml --preset lifestyle --
 | `--preset` | File | What it is |
 |---|---|---|
 | `preview` | `presets/preview.toml` | 16 spp + OIDN 0.6 — fast iteration (~0.4 s at 640x400) |
-| `final` | `presets/final.toml` | 64 spp + OIDN 1.0 — shipping stills |
+| `final` | `presets/final.toml` | 256 spp + OIDN 0.8 + `firefly_clamp = 0` — shipping stills (glints survive; use 512 spp for hero shots) |
 | `reference` | `presets/reference.toml` | adaptive, 99% convergence, min 128 spp, cap 4096 spp, raw — ground truth for A/B |
 | `lifestyle` | `presets/lifestyle.toml` | final + `exposure = 1.15` + `optics = "strong"` — the phone-photo look (pair with `report_to_toml.py --lifestyle`) |
 
