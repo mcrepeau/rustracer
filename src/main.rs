@@ -23,6 +23,7 @@ mod camera;
 mod renderer;
 mod scene;
 mod scene_file;
+mod render_config;
 mod output;
 mod animation;
 mod diamond;
@@ -56,8 +57,10 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const WIDTH:  u32 = 1200;
-const HEIGHT: u32 = 800;
+// Default frame is square (1:1) — the gem is centred, so no pixels are wasted
+// on empty sides; 1080x1080 is the standard social/product square.
+const WIDTH:  u32 = 1080;
+const HEIGHT: u32 = 1080;
 const MOUSE_SENS:  f32 = 0.002;
 const TITLE_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -121,10 +124,10 @@ fn run_bench() {
 /// Runtime firefly-clamp settings (defaults are the compile-time consts below;
 /// `--firefly` / `--firefly-floor` override them per render).
 #[derive(Clone, Copy)]
-struct FireflyConfig {
-    clamp:       f32,   // <= 0 disables clamping entirely
+pub(crate) struct FireflyConfig {
+    pub(crate) clamp:       f32,   // <= 0 disables clamping entirely
     min_samples: u32,
-    abs_floor:   f32,
+    pub(crate) abs_floor:   f32,
 }
 
 impl Default for FireflyConfig {
@@ -133,27 +136,27 @@ impl Default for FireflyConfig {
     }
 }
 
-struct RenderArgs {
-    scene:      String,
-    firefly:    FireflyConfig,
-    aperture:   Option<f32>,
-    focus_dist: Option<f32>,
-    vignette:   f32,
-    distortion: f32,
-    samples:    Option<u32>,
-    width:      u32,
-    height:     u32,
-    exposure:   f32,
-    output:     Option<String>,
-    tonemapper: ToneMapper,
-    adaptive:         bool,
-    convergence_pct:  f32,
-    min_samples:      u32,
-    no_photon_map:    bool,
-    frames:          Option<u32>,
-    spin:            Option<f32>,
+pub(crate) struct RenderArgs {
+    pub(crate) scene:      String,
+    pub(crate) firefly:    FireflyConfig,
+    pub(crate) aperture:   Option<f32>,
+    pub(crate) focus_dist: Option<f32>,
+    pub(crate) vignette:   f32,
+    pub(crate) distortion: f32,
+    pub(crate) samples:    Option<u32>,
+    pub(crate) width:      u32,
+    pub(crate) height:     u32,
+    pub(crate) exposure:   f32,
+    pub(crate) output:     Option<String>,
+    pub(crate) tonemapper: ToneMapper,
+    pub(crate) adaptive:         bool,
+    pub(crate) convergence_pct:  f32,
+    pub(crate) min_samples:      u32,
+    pub(crate) no_photon_map:    bool,
+    pub(crate) frames:          Option<u32>,
+    pub(crate) spin:            Option<f32>,
     #[cfg(feature = "denoise")]
-    denoise:    Option<f32>,
+    pub(crate) denoise:    Option<f32>,
 }
 
 impl Default for RenderArgs {
@@ -217,61 +220,49 @@ fn print_help() {
     println!("  rustracer --bench [scene.toml] Performance benchmark (default: scenes/bench.toml)");
     println!("  rustracer --help               Show this message\n");
     println!("RENDER OPTIONS:");
-    println!("  --scene <path.toml>  Scene file to render (default: scenes/scene.toml)");
+    println!("  --scene <path.toml>  Scene file to render (default: scenes/scene.toml, or renderer.toml `scene`)");
+    println!("  --config <path.toml> Settings file (default: ./renderer.toml when present)");
+    println!("  --preset <name>      Named settings file presets/<name>.toml: preview, final, reference, lifestyle");
     println!("  --samples <n>        Samples per pixel (default: scene maximum; with --adaptive, the hard SPP cap)");
-    println!("  --preset <name>      Measured recipes: preview = 16 spp + OIDN 0.6, final = 64 spp + OIDN 1.0,");
-    println!("                       reference = adaptive, cap 4096 spp.  Explicit flags override the preset.");
     println!("  --width  <n>         Output width  in pixels (default: {WIDTH})");
     println!("  --height <n>         Output height in pixels (default: {HEIGHT})");
     println!("  --exposure <f>       Exposure multiplier     (default: 1.0)");
     println!("  --output <path>      Output PNG path (default: auto-generated)");
     println!("  --tonemapper <name>  agx or aces             (default: agx)");
     println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
-    println!("  --convergence <pct>  Convergence target in %% (default: 99.0; requires --adaptive)");
-    println!("  --min-samples <n>    Minimum SPP before any pixel may be marked converged (default: 128; requires --adaptive)");
-    println!("  --no-photon-map      Disable caustic photon map (faster, no caustics)");
-    println!("  --firefly <f>        Firefly clamp multiplier vs running pixel mean (default: 8.0; 0 = off)");
-    println!("  --firefly-floor <f>  Absolute luminance floor of the clamp threshold (default: 5.0)");
-    println!("  --aperture <f>       Override scene camera aperture (0 = pinhole; macro DOF ~ 0.02-0.06)");
-    println!("  --focus-dist <f>     Override scene camera focus distance (scene units)");
-    println!("  --vignette <f>       Lens vignetting, corner falloff fraction (default: 0 = off; ~0.2-0.35 gentle)");
-    println!("  --distortion <k>     Faint barrel distortion coefficient (default: 0 = off; ~0.02-0.05)");
-    println!("  --optics <name>      Lens-look recipe: off / gentle / strong (explicit flags override)");
+    println!("  --optics <name>      Lens-look recipe: off / gentle / strong (same as config key `optics`)");
     println!("  --frames <n>         Render only the first N frames of a scene animation; 1 = single still (default: all)");
-    println!("  --spin <deg>         Override every [[gems]] spin (static rotation about the gem axis); render one crisp still per angle");
+    println!("  --spin <deg>         Override every [[gems]] spin; render one crisp still per angle");
     #[cfg(feature = "denoise")]
     println!("  --denoise [strength] Run OIDN after render; optional strength in [0.0, 1.0] (default: 1.0)");
+    println!();
+    println!("SETTINGS PRECEDENCE:  built-in defaults  <  renderer.toml (or --config PATH)  <  --preset NAME");
+    println!("                      <  explicit flags on the command line.");
+    println!("So put your usual look in renderer.toml once, then render a series with just:");
+    println!("  rustracer --render --scene scenes/702531654.toml --preset lifestyle --output out.png");
+    println!("Example renderer.toml:  samples = 64, denoise = 1.0, exposure = 1.15,");
+    println!("                        optics = \"strong\", firefly_clamp = 8.0, vignette = 0.25  (all keys optional)");
+    println!();
+    println!("ADVANCED FLAGS (still accepted on the CLI; prefer the matching renderer.toml key):");
+    println!("  --firefly <f> / --firefly-floor <f>     firefly_clamp / firefly_floor");
+    println!("  --aperture <f> / --focus-dist <f>      aperture / focus_dist");
+    println!("  --vignette <f> / --distortion <k>      vignette / distortion");
+    println!("  --convergence <pct> / --min-samples <n> convergence_pct / min_samples (with --adaptive)");
+    println!("  --no-photon-map                        no_photon_map = true  (disable caustic photon map)");
 }
 
 #[cfg(feature = "denoise")]
-fn set_denoise(r: &mut RenderArgs, strength: f32) { r.denoise = Some(strength); }
+pub(crate) fn set_denoise(r: &mut RenderArgs, strength: f32) { r.denoise = Some(strength); }
 #[cfg(not(feature = "denoise"))]
-fn set_denoise(_r: &mut RenderArgs, _strength: f32) {
+#[cfg_attr(not(feature = "denoise"), allow(dead_code))] // called from render_config only with the feature
+pub(crate) fn set_denoise(_r: &mut RenderArgs, _strength: f32) {
     eprintln!("note: preset wants OIDN denoising but this binary lacks the 'denoise' feature; rendering raw (rebuild: cargo build --release --features denoise)");
-}
-
-/// Measured render recipes (gem scene, 640x400, reference = adaptive 1024 spp):
-/// 32 spp + OIDN reached 33 dB PSNR in ~0.4 s, while the raw adaptive reference
-/// path took 10.3 s.  Low fixed spp + OIDN is the compute-per-quality winner
-/// for stills; video wants a little more spp per frame (OIDN runs per frame).
-fn apply_preset(r: &mut RenderArgs, name: &str) -> Result<(), String> {
-    match name {
-        "preview"   => { r.samples = Some(16);  set_denoise(r, 0.6); }
-        "final"     => { r.samples = Some(64);  set_denoise(r, 1.0); }
-        "reference" => {
-            r.adaptive        = true;
-            r.min_samples     = 128;
-            r.convergence_pct = 99.0;
-            r.samples         = Some(4096);
-        }
-        other => return Err(format!("Unknown preset '{other}': use preview, final or reference")),
-    }
-    Ok(())
 }
 
 /// One-word lens-look recipes for --optics; explicit --aperture/--vignette/
 /// --distortion flags later on the command line override these (pre-scan).
-fn apply_optics_preset(r: &mut RenderArgs, name: &str) -> Result<(), String> {
+/// The same recipes are available to config files as `optics = "strong"`.
+pub(crate) fn apply_optics_preset(r: &mut RenderArgs, name: &str) -> Result<(), String> {
     match name {
         "off"     => { r.aperture = Some(0.0); r.vignette = 0.0; r.distortion = 0.0; }
         "gentle"  => { r.aperture = Some(0.03); r.vignette = 0.25; r.distortion = 0.02; }
@@ -284,11 +275,19 @@ fn apply_optics_preset(r: &mut RenderArgs, name: &str) -> Result<(), String> {
 fn parse_render_args() -> Result<RenderArgs, String> {
     let mut r  = RenderArgs::default();
     let argv: Vec<String> = std::env::args().skip(2).collect(); // skip binary + "--render"
-    // Apply --preset first so any explicit flag later in the command line
-    // overrides the preset value, regardless of flag order.
+    // Precedence: built-in defaults < base config (renderer.toml / --config PATH)
+    // < --preset NAME (= presets/NAME.toml) < explicit flags below, so any explicit
+    // flag later in the command line overrides config and preset, regardless of order.
+    if let Some(path) = render_config::base_config_path(&argv) {
+        let cfg = render_config::load(&path).map_err(|e| format!("config '{path}': {e}"))?;
+        cfg.apply_to(&mut r)?;
+        println!("Config: {path}");
+    }
     if let Some(pos) = argv.iter().position(|a| a == "--preset") {
-        let name = argv.get(pos + 1).ok_or("--preset requires a value (preview|final|reference)")?;
-        apply_preset(&mut r, name)?;
+        let name = argv.get(pos + 1).ok_or("--preset requires a value (see presets/*.toml)")?;
+        let (cfg, path) = render_config::load_preset(name)?;
+        cfg.apply_to(&mut r)?;
+        println!("Config: {path}  (preset {name})");
     }
     if let Some(pos) = argv.iter().position(|a| a == "--optics") {
         let name = argv.get(pos + 1).ok_or("--optics requires a value (off|gentle|strong)")?;
@@ -300,7 +299,8 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             () => { it.next().ok_or_else(|| format!("'{flag}' requires a value"))? }
         }
         match flag.as_str() {
-            "--preset"    => { val!(); } // applied by the pre-scan above
+            "--config"    => { val!(); } // applied by the pre-scan above
+            "--preset"    => { val!(); } // applied by the pre-scan above (presets/NAME.toml)
             "--optics"    => { val!(); } // applied by the pre-scan above
             "--scene"      => r.scene    = val!(),
             "--samples"    => r.samples  = Some(val!().parse::<u32>().map_err(|e| format!("--samples: {e}"))?),
@@ -471,7 +471,9 @@ fn run_render(args: RenderArgs) {
                          if adaptive { Some(adap_conv.as_slice()) } else { None },
                          s, strata, args.width, args.height, &camera,
                          scene.world.as_ref(), &scene.background,
-                         &scene.lights, 1.0, scene.photon_map.as_deref(), frame_time);
+                         &scene.lights, 1.0,
+                         scene.photon_map.as_deref(),
+                         frame_time);
 
             accumulate_sample(&mut accumulator, &scratch,
                               &mut pixel_samples, &mut var_m2, &adap_conv, &args.firefly);
@@ -778,6 +780,16 @@ fn main() {
     let mut file_scene = String::from("scenes/scene.toml");
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
+        // base config (renderer.toml / --config PATH) supplies defaults; CLI flags below override
+        if let Some(path) = render_config::base_config_path(&args) {
+            match render_config::load(&path) {
+                Ok(cfg) => {
+                    println!("Config: {path}");
+                    if let Some(s) = cfg.scene      { file_scene = s; }
+                }
+                Err(e) => { eprintln!("Error: config '{path}': {e}"); std::process::exit(1); }
+            }
+        }
         if let Some(pos) = args.iter().position(|a| a == "--scene") {
             if let Some(p) = args.get(pos + 1) {
                 if !p.ends_with(".toml") || p == "--render" {

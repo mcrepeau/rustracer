@@ -368,7 +368,7 @@ fn env_pdf_value(dir: Vec3, background: &Background) -> f32 {
 // ── Path tracer ───────────────────────────────────────────────────────────────
 
 /// `bg_scale` is multiplied into the background sample only (not scene hits).
-pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMap>, rng: &mut impl Rng) -> Color {
+pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMap>, pm_scale: f32, rng: &mut impl Rng) -> Color {
     let mut throughput           = Color::new(1.0, 1.0, 1.0);
     let mut color                = Color::default();
     let mut ray                  = *r;
@@ -459,7 +459,7 @@ pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights:
                     // surface. The photon map stores only caustic paths (at least one
                     // specular bounce), so there is no double-counting with NEE below.
                     if let Some(pm) = photon_map {
-                        let irr = pm.irradiance(rec.p, rec.normal);
+                        let irr = pm.irradiance_scaled(rec.p, rec.normal, pm_scale);
                         if irr.x > 0.0 || irr.y > 0.0 || irr.z > 0.0 {
                             let alb = rec.mat.albedo_hint(rec.u, rec.v, rec.p);
                             color += throughput * alb * irr;
@@ -717,6 +717,8 @@ pub fn render_tiles(
 
             let u = (col as f32 + u_jitter) / w_denom;
             let v = (ray_y as f32 + v_jitter) / h_denom;
+            // Progressive gather radius: shrink the caustic kernel with spp.
+            let pm_scale = (64.0 / (64.0 + sample_idx as f32)).sqrt();
             let mut cam_ray = camera.get_ray(u, v, &mut rng);
             // Animation frames blur over their own time slice [t0, t1), not [0, 1).
             if let Some((t0, t1)) = frame_time {
@@ -724,7 +726,7 @@ pub fn render_tiles(
             }
             // Sample a hero wavelength uniformly over the visible spectrum.
             cam_ray.wavelength = rng.gen_range(380.0_f32..700.0);
-            *out = ray_color(&cam_ray, world, background, lights, bg_scale, photon_map, &mut rng);
+            *out = ray_color(&cam_ray, world, background, lights, bg_scale, photon_map, pm_scale, &mut rng);
         }
     });
 }
