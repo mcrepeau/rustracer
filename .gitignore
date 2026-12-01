@@ -21,9 +21,12 @@ scenes/*_spin/
 path/
 __pycache__/
 
-# Downloaded HDR environment maps stay local (only the generated studio HDRs are tracked)
+# Downloaded HDR environment maps stay local (only the generated studio HDRs are tracked).
+# Exception: studio_small_09_8k.hdr backs the tracked scenes/sample.toml, whose loading
+# is covered by a unit test that runs in CI — it must be committed.
 scenes/assets/*_4k.hdr
 scenes/assets/*_8k.hdr
+!scenes/assets/studio_small_09_8k.hdr
 
 # Grading-report PDFs stay local (ingest them with report_to_toml.py; the curated example is kept)
 *.pdf

@@ -1,0 +1,8 @@
+# Preset "final": shipping still quality. 64 spp + full OIDN.
+# Measured on the gem scene (640x400): 32 spp + OIDN reached 33 dB PSNR vs the raw
+# adaptive reference in ~0.4 s; 64 spp + OIDN 1.0 is the low-noise default for output.
+# `denoise` needs the denoise feature (cargo build --release --features denoise);
+# without the feature this key is ignored and the render is raw (raise --firefly off
+# via renderer.toml firefly_clamp = 0 if you denoise externally).
+samples = 64
+denoise = 1.0

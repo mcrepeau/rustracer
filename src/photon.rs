@@ -24,7 +24,7 @@ pub const PHOTON_MAX_DEPTH: i32 = 12;
 /// Photons are emitted from a light source and stored only when they reach a
 /// diffuse surface after at least one specular/transmissive bounce (caustic
 /// path — plain glass included, not just spectral materials).
-/// `irradiance()` returns the Epanechnikov-filtered estimate
+/// `irradiance_scaled()` returns the Epanechnikov-filtered estimate
 /// pre-divided by π, so the caller multiplies by albedo to get radiance.
 /// Photons whose stored surface normal opposes the shading normal are
 /// rejected, preventing caustic "leakage" through opaque surfaces.
@@ -145,15 +145,21 @@ impl PhotonMap {
     /// Epanechnikov-filtered irradiance at `pos` on a surface with outward
     /// `normal`, pre-divided by π.  Photons on the opposite hemisphere
     /// (stored normal · shading normal ≤ 0) are silently skipped.
-    pub fn irradiance(&self, pos: Point3, normal: Vec3) -> Color {
+    /// `scale` shrinks the gather radius (progressive photon mapping: the
+    /// kernel narrows as spp grows so caustics sharpen instead of staying
+    /// blurred at the base radius); the normaliser is rescaled to match.
+    pub fn irradiance_scaled(&self, pos: Point3, normal: Vec3, scale: f32) -> Color {
         if self.nodes.is_empty() {
             return Color::default();
         }
+        let r2 = self.gather_r2 * scale * scale;
         let p = [pos.x, pos.y, pos.z];
         let n = [normal.x, normal.y, normal.z];
         let mut acc = Color::default();
-        kd_gather(&self.nodes, &p, self.gather_r2, &n, &mut acc);
-        acc * self.norm
+        kd_gather(&self.nodes, &p, r2, &n, &mut acc);
+        // norm = 2/(π² R²); with effective radius R·scale the normaliser is
+        // 2/(π² R² scale²) = norm / scale².
+        acc * (self.norm / (scale * scale))
     }
 }
 
@@ -338,7 +344,7 @@ mod tests {
         }
         // Floor point right under the bench diamond (girdle centre [0, 1.30, 2.5]):
         // positive, finite irradiance.
-        let irr = pm.irradiance(Point3::new(0.0, 0.0, 2.5), Vec3::new(0.0, 1.0, 0.0));
+        let irr = pm.irradiance_scaled(Point3::new(0.0, 0.0, 2.5), Vec3::new(0.0, 1.0, 0.0), 1.0);
         assert!(irr.x.is_finite() && irr.x > 0.0, "expected caustic light under the gem, got {irr:?}");
     }
 
