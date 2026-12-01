@@ -4,9 +4,5 @@
 # `denoise` needs the denoise feature (cargo build --release --features denoise);
 # without the feature this key is ignored and the render is raw (raise --firefly off
 # via renderer.toml firefly_clamp = 0 if you denoise externally).
-<<<<<<< HEAD
 samples = 128
-=======
-samples = 64
->>>>>>> d7257c2975756d661efa9a84345e5be50a8e2e0a
 denoise = 1.0
