@@ -50,8 +50,8 @@ scale_mm        = 0.258065               # mm -> scene units (stone length = 1)
 
 [caustics]
 enabled       = true
-gather_radius = 0.35
-num_photons   = 500000
+gather_radius = 0.03
+num_photons   = 8000000
 
 # --- Animation: 360-degree orbit matching the still camera (frame 0 = still shot) ---
 [animation]

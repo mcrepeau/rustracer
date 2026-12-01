@@ -58,7 +58,13 @@ impl PhotonMap {
         // ±SCENE_CLIP remains as a sanity bound for huge real scenes; the radius is
         // floored so disk_area stays > 0 for degenerate (point-like) bounds.
         const SCENE_CLIP: f32 = 1.0e3;
-        let (disk_center, disk_r) = match world.photon_bounds() {
+        // Prefer the bounds of the caustic CASTERERS (specular objects such as
+        // the gem): sizing the disk to the whole scene — a big floor disk, say —
+        // wastes ~(caster_r / scene_r)^2 of the emitted photons and leaves the
+        // caustic map nearly empty.  Fall back to the full finite bounds when no
+        // caster exists.
+        let bounds = world.caustic_caster_bounds().or_else(|| world.photon_bounds());
+        let (disk_center, disk_r) = match bounds {
             Some(bb) => {
                 let clip = |v: f32| v.clamp(-SCENE_CLIP, SCENE_CLIP);
                 let min = Vec3::new(clip(bb.min.x), clip(bb.min.y), clip(bb.min.z));
@@ -71,9 +77,11 @@ impl PhotonMap {
         };
         let disk_area   = PI * disk_r * disk_r;
         let power       = sun_color * (disk_area / (num_photons as f32 * PI));
-        // Scale the storage luminance clamp with the per-photon mean power so it
-        // stays proportional to the sun at any disk size (15.0 was tuned for R=20).
-        let lum_clamp   = 15.0 * disk_area / (PI * DISK_R * DISK_R);
+        // Storage luminance clamp proportional to the mean per-photon power: a
+        // single photon may spike to 32x the mean, but never to an absolute value
+        // that dwarfs the mean (with a caster-hugging disk the old fixed heuristic
+        // was ~1000x the mean and produced visible single-photon dots).
+        let lum_clamp   = 32.0 * power.luminance();
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -85,6 +93,70 @@ impl PhotonMap {
                 let phi = 2.0 * PI * rng.gen::<f32>();
                 let origin = disk_center + t * (r * phi.cos()) + b * (r * phi.sin());
                 trace_photon(world, origin, sun_down, lum_clamp, power, &mut rng)
+            })
+            .collect();
+
+        photons.shrink_to_fit();
+        kd_build(&mut photons);
+        Self::from_nodes(photons, gather_radius)
+    }
+
+    /// Trace `num_photons` emitted from an environment map — each photon's
+    /// direction importance-sampled from the map's luminance CDF — and build
+    /// the caustic map.  Unlike a fixed directional source, this concentrates
+    /// photons on the map's real bright sources (softboxes, sun), so the stored
+    /// power matches what the env actually lights the scene with.
+    pub fn build_env(
+        world:         &dyn Hittable,
+        env:           &crate::renderer::EnvMapData,
+        num_photons:   u32,
+        gather_radius: f32,
+    ) -> Self {
+        const SCENE_CLIP: f32 = 1.0e3;
+        // Same disk-sizing rule as build(): hug the caustic casters.
+        let bounds = world.caustic_caster_bounds().or_else(|| world.photon_bounds());
+        let (center, disk_r) = match bounds {
+            Some(bb) => {
+                let clip = |v: f32| v.clamp(-SCENE_CLIP, SCENE_CLIP);
+                let min = Vec3::new(clip(bb.min.x), clip(bb.min.y), clip(bb.min.z));
+                let max = Vec3::new(clip(bb.max.x), clip(bb.max.y), clip(bb.max.z));
+                (((min + max) * 0.5), ((max - min).length() * 0.5).max(1.0e-3))
+            }
+            None => (Vec3::new(0.0, 0.0, 0.0), DISK_R),
+        };
+        let disk_area = PI * disk_r * disk_r;
+        // Estimate E[L(d)/p(d)] with a small deterministic pre-pass, then clamp
+        // stored photon power to 32x the mean per-photon power — same rule as
+        // build(), so rare bright directions can't become single-photon dots.
+        let mut rng0 = SmallRng::seed_from_u64(0xC0FFEE);
+        let mut acc = 0.0f32;
+        let pre = 4096u32;
+        for _ in 0..pre {
+            let (d, pdf) = env.sample_dir(&mut rng0);
+            if pdf > 0.0 { acc += env.sample(d).luminance() / pdf; }
+        }
+        let mean_l_over_p = acc / pre as f32;
+        let lum_clamp = 32.0 * mean_l_over_p * disk_area / num_photons as f32;
+
+        let mut photons: Vec<KdPhoton> = (0..num_photons)
+            .into_par_iter()
+            .filter_map(|i| {
+                let mut rng = SmallRng::seed_from_u64(
+                    (i as u64).wrapping_mul(6_364_136_223_846_793_005) ^ 0x9E3779B97F4A7C15,
+                );
+                let (to_env, pdf) = env.sample_dir(&mut rng);
+                if pdf <= 0.0 { return None; }
+                let to_env  = to_env.unit();
+                let travel  = -to_env;
+                let up      = if travel.x.abs() < 0.999 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+                let t       = travel.cross(up).unit();
+                let b       = travel.cross(t);
+                let r       = disk_r * rng.gen::<f32>().sqrt();
+                let phi     = 2.0 * PI * rng.gen::<f32>();
+                let origin  = center + to_env * disk_r + t * (r * phi.cos()) + b * (r * phi.sin());
+                // Unbiased per-photon power for importance sampling: L(d)/p(d) * disk_area / n.
+                let power   = env.sample(to_env) * (disk_area / (pdf * num_photons as f32));
+                trace_photon(world, origin, travel, lum_clamp, power, &mut rng)
             })
             .collect();
 
@@ -108,6 +180,7 @@ impl PhotonMap {
         let normal    = cross / quad_area; // unit normal, emission side
         let (t_axis, b_axis) = normal.onb();
         let power     = light_color * (quad_area * PI / num_photons as f32);
+        let lum_clamp = 32.0 * power.luminance();
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -125,7 +198,7 @@ impl PhotonMap {
                 let dir = sin_theta * phi.cos() * t_axis
                         + sin_theta * phi.sin() * b_axis
                         + cos_theta * normal;
-                trace_photon(world, origin, dir, 15.0, power, &mut rng)
+                trace_photon(world, origin, dir, lum_clamp, power, &mut rng)
             })
             .collect();
 

@@ -253,6 +253,11 @@ pub(crate) fn convex_hit(planes: &[(Vec3, f32)], r: &Ray, t_min: f32, t_max: f32
 }
 
 impl Hittable for Diamond {
+    fn caustic_caster_bounds(&self) -> Option<Aabb> {
+        if self.mat.casts_caustics() { self.bounding_box() } else { None }
+    }
+
+
 
     fn hit(&self, r: &Ray, t_min: f32, t_max: f32) -> Option<HitRecord<'_>> {
         let (t, outward_normal) = convex_hit(&self.planes, r, t_min, t_max)?;
