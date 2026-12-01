@@ -77,9 +77,11 @@ impl PhotonMap {
         };
         let disk_area   = PI * disk_r * disk_r;
         let power       = sun_color * (disk_area / (num_photons as f32 * PI));
-        // Scale the storage luminance clamp with the per-photon mean power so it
-        // stays proportional to the sun at any disk size (15.0 was tuned for R=20).
-        let lum_clamp   = 15.0 * disk_area / (PI * DISK_R * DISK_R);
+        // Storage luminance clamp proportional to the mean per-photon power: a
+        // single photon may spike to 32x the mean, but never to an absolute value
+        // that dwarfs the mean (with a caster-hugging disk the old fixed heuristic
+        // was ~1000x the mean and produced visible single-photon dots).
+        let lum_clamp   = 32.0 * power.luminance();
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -123,7 +125,18 @@ impl PhotonMap {
             None => (Vec3::new(0.0, 0.0, 0.0), DISK_R),
         };
         let disk_area = PI * disk_r * disk_r;
-        let lum_clamp = 15.0 * disk_area / (PI * DISK_R * DISK_R);
+        // Estimate E[L(d)/p(d)] with a small deterministic pre-pass, then clamp
+        // stored photon power to 32x the mean per-photon power — same rule as
+        // build(), so rare bright directions can't become single-photon dots.
+        let mut rng0 = SmallRng::seed_from_u64(0xC0FFEE);
+        let mut acc = 0.0f32;
+        let pre = 4096u32;
+        for _ in 0..pre {
+            let (d, pdf) = env.sample_dir(&mut rng0);
+            if pdf > 0.0 { acc += env.sample(d).luminance() / pdf; }
+        }
+        let mean_l_over_p = acc / pre as f32;
+        let lum_clamp = 32.0 * mean_l_over_p * disk_area / num_photons as f32;
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -167,6 +180,7 @@ impl PhotonMap {
         let normal    = cross / quad_area; // unit normal, emission side
         let (t_axis, b_axis) = normal.onb();
         let power     = light_color * (quad_area * PI / num_photons as f32);
+        let lum_clamp = 32.0 * power.luminance();
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -184,7 +198,7 @@ impl PhotonMap {
                 let dir = sin_theta * phi.cos() * t_axis
                         + sin_theta * phi.sin() * b_axis
                         + cos_theta * normal;
-                trace_photon(world, origin, dir, 15.0, power, &mut rng)
+                trace_photon(world, origin, dir, lum_clamp, power, &mut rng)
             })
             .collect();
 
