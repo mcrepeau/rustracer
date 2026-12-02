@@ -383,6 +383,10 @@ The report PDFs and the per-stone scenes they generate stay local (git-ignored) 
 
 ## Implementation notes
 
+Design rationale (why BDPT was removed, how spectral dispersion and the
+photon map work, OIDN experiments, tonemapping choices) lives in
+[DESIGN.md](DESIGN.md); planned work in [ROADMAP.md](ROADMAP.md).
+
 - Release builds use `target-cpu=native`, fat LTO, and a single codegen unit
 - QBVH node width (8 vs 4) is selected at compile time via `#[cfg(target_feature = "avx2")]`; SAH-binned build; traversal uses an inline stack with a Vec overflow
 - Spectral CMF weight is applied at the first spectral bounce via a `spectral_weighted` flag; later bounces multiply by a scalar reflectance so the weight is never compounded
