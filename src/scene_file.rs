@@ -903,11 +903,13 @@ fn build_gem(g: &GemConfig) -> Result<Arc<dyn Hittable>, String> {
         let (tilt, support) = match rest {
             "culet"  => (0.0,   pavilion_h + 0.5 * girdle_h),
             "table"  => (180.0, crown_h + 0.5 * girdle_h),
-            // Lie one pavilion facet flat on the surface: tilt by
-            // 180 - pavilion_angle; support = exact lowest-facet depth from
-            // the plane list (analytic fallback for step cuts).
+            // Lie one pavilion facet flat on the surface.  Pavilion facet
+            // normals point down-outward, theta_p away from straight down, so
+            // the tilt is +pavilion_angle (NOT 180 - theta_p, which would lay a
+            // crown facet down).  Support = exact lowest-facet depth from the
+            // plane list (analytic fallback for step cuts).
             "pavilion" => {
-                let tilt = 180.0 - pavilion_angle;
+                let tilt = pavilion_angle;
                 let support = if cut == "brilliant" {
                     Diamond::new(center, radius, params.clone(), mat.clone())
                         .support_below_center(tilt.to_radians())
@@ -1305,6 +1307,12 @@ rest_on = \"{rest}\"
                 "rest_on={rest}: expected contact at the surface y=0.25, got y = {}",
                 rec.p.y
             );
+            if rest == "pavilion" {
+                // The contact face must be a pavilion facet lying flat:
+                // its outward normal points straight down.
+                assert!(rec.normal.y < -0.99,
+                        "rest_on=pavilion: contact normal should be straight down, got {:?}", rec.normal);
+            }
         }
     }
 
