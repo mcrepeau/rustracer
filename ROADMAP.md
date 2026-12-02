@@ -81,9 +81,22 @@ ring (band + 4 prongs holding the stone); gem-to-mount contact is clean at
 2048 spp; 0 warnings, tests pass; works with `rest_on`-style poses via the
 mount's own seating math.
 
-## 3. Testing: statistical image-regression baselines
+## 3. Testing: statistical image-regression baselines (IMPLEMENTED)
 
-**Goal.** Unit tests can't catch rendering regressions (the dead photon map
+Implemented in `tests/render_baseline.rs` + `tests/baselines/bench_64.toml`
++ a non-blocking CI job. Run:
+
+    cargo test --release --test render_baseline -- --ignored
+
+Re-baseline (intended rendering changes only, dedicated commit):
+
+    RUSTRACER_UPDATE_BASELINES=1 cargo test --release --test render_baseline -- --ignored
+
+Provisional tolerance bands (10% means / 30% p99) should be tightened after
+one green run on each CI platform; cross-platform drift has not been
+measured yet (the render is bit-deterministic per binary on one platform).
+
+**Original design.** Unit tests can't catch rendering regressions (the dead photon map
 and firefly-clamp issues shipped because nothing measured output). Add a
 cheap, robust image-level guard to complement `render_qa.py` (which stays a
 manual artifact-hunting/grading tool -- it needs scipy and human judgement).

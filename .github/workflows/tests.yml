@@ -32,4 +32,25 @@ jobs:
         run: cargo test --release
 
       - name: cargo check --release (warnings visible)
-        run: cargo check --release
+        run: cargo check --release
+  # Statistical image-regression baseline (ROADMAP.md item 3). Runs AFTER the
+  # unit tests and is NON-BLOCKING (continue-on-error): a red baseline is a
+  # deliberate stop-and-think signal, never an obstacle for code tests.
+  baseline:
+    name: image baseline (non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build deps
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev libx11-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Render baseline comparison
+        run: cargo test --release --test render_baseline -- --ignored --nocapture
