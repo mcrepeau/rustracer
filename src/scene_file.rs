@@ -577,8 +577,15 @@ pub struct GemConfig {
     /// raising the outline to >= 64 facets).  Brilliant-family cuts only.
     #[serde(default)]
     pub girdle_finish:   Option<String>,
-    /// Girdle centre in scene units.
+    /// Girdle centre in scene units.  When `rest_on` is set, the y component
+    /// is recomputed so the stone touches the y = 0 plane (x/z are kept).
     pub center:          [f32; 3],
+    /// Deterministic resting pose on the y = 0 plane: "culet" (culet point
+    /// down), "table" (table facet down) or "girdle" (on the girdle edge).
+    /// Sets the canonical tilt (added to `rotate[0]`) and computes center.y
+    /// from the cut geometry so the lowest point touches the plane exactly.
+    #[serde(default)]
+    pub rest_on:         Option<String>,
     /// mm -> scene units applied to the size.
     #[serde(default = "default_gem_scale_mm")]
     pub scale_mm:        f32,
@@ -875,23 +882,43 @@ fn build_gem(g: &GemConfig) -> Result<Arc<dyn Hittable>, String> {
         }
     };
 
+    // Placement: rotation pivots on the gem's own center.  `rest_on` picks a
+    // canonical pose and computes center.y so the stone rests on y = 0 —
+    // deterministic, no physics.
+    let mut center = p3(g.center);
+    let mut angles = g.rotate.unwrap_or([0.0, 0.0, 0.0]);
+    if let Some(a) = g.rotate_y { angles[1] += a; }
+    if let Some(a) = g.spin     { angles[1] += a; }
+    if let Some(rest) = g.rest_on.as_deref() {
+        let crown_h    = (radius - table_r) * crown_angle.to_radians().tan();
+        let pavilion_h = radius * pavilion_angle.to_radians().tan();
+        let girdle_h   = g.girdle_pct.unwrap_or(2.0) / 100.0 * 2.0 * radius;
+        // Distance from the girdle centre down to the contact point/plane.
+        let (tilt, support) = match rest {
+            "culet"  => (0.0,   pavilion_h + 0.5 * girdle_h),
+            "table"  => (180.0, crown_h + 0.5 * girdle_h),
+            "girdle" => (90.0,  radius),
+            other => return Err(format!(
+                "gem '{}': rest_on must be \"culet\", \"table\" or \"girdle\" (got '{other}')", g.report)),
+        };
+        angles[0] += tilt;
+        center.y = support;
+    }
+
     // Cut style: brilliant (round/oval) or a step-family preset.
     let cut = g.cut.as_deref().unwrap_or("brilliant");
     let mut hittable: Arc<dyn Hittable> = match cut {
         "brilliant" =>
-            Arc::new(Diamond::new(p3(g.center), radius, params, mat)),
+            Arc::new(Diamond::new(center, radius, params, mat)),
         other => {
             let sp = step_cut_preset(other, g, crown_angle, pavilion_angle)?;
-            let cut_obj = StepCut::new(p3(g.center), radius * oval_ratio, radius, sp, mat)
+            let cut_obj = StepCut::new(center, radius * oval_ratio, radius, sp, mat)
                 .map_err(|e| format!("gem '{}': {e}", g.report))?;
             Arc::new(cut_obj)
         }
     };
-    if let Some(s) = g.scale     { hittable = Arc::new(UniformScale::new(hittable, s)); }
-    let mut angles = g.rotate.unwrap_or([0.0, 0.0, 0.0]);
-    if let Some(a) = g.rotate_y  { angles[1] += a; }
-    if let Some(a) = g.spin      { angles[1] += a; }
-    if angles != [0.0, 0.0, 0.0] { hittable = Rotate::euler_about(hittable, p3(g.center), angles); }
+    if let Some(s) = g.scale { hittable = Arc::new(UniformScale::new(hittable, s)); }
+    if angles != [0.0, 0.0, 0.0] { hittable = Rotate::euler_about(hittable, center, angles); }
     if let Some(t) = g.translate { hittable = Arc::new(Translate::new(hittable, v3(t))); }
     Ok(hittable)
 }
@@ -1224,6 +1251,40 @@ fn build_material(cfg: MaterialConfig, base: &std::path::Path) -> Result<Arc<dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gem_rest_on_touches_floor_plane() {
+        for rest in ["culet", "table", "girdle"] {
+            let text = format!(
+                "name = \"t\"
+[camera]
+look_from = [0, 2, -5]
+look_at = [0, 0, 0]
+\n                 [background]
+type = \"solid\"
+color = [0, 0, 0]
+\n                 [[gems]]
+report = \"T\"
+measurements_mm = [3.875, 3.875, 2.42]
+\n                 table_pct = 61
+crown_pct = 13
+pavilion_pct = 44.5
+color_grade = \"D\"
+\n                 center = [0.0, 99.0, 0.0]
+scale_mm = 0.258065
+rest_on = \"{rest}\"
+"
+            );
+            let file: SceneFile = toml::from_str(&text).unwrap();
+            let h = build_gem(&file.gems[0]).unwrap();
+            let bb = h.bounding_box().unwrap();
+            assert!(
+                bb.min.y.abs() < 0.03,
+                "rest_on={rest}: expected the lowest point at y=0, got min.y = {}",
+                bb.min.y
+            );
+        }
+    }
 
     #[test]
     fn env_map_visible_gradient_parses() {
