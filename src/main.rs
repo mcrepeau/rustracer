@@ -202,6 +202,7 @@ fn print_controls() {
     println!("  [Arrows]     Rotate sun");
     println!("  [L]          Print camera position (look_from / look_at for scenes/scene.toml)");
     println!("  [P]          Save PNG");
+  println!("  [B]          Cycle spectral bundles (1/2/4/8 wavelengths per dispersive path)");
     println!("  [Enter]      Pause rendering");
     println!("  [T]          Toggle tonemapper (AgX / ACES)");
     println!("  [V]          Toggle adaptive sampling");
@@ -867,6 +868,7 @@ fn main() {
     let mut adaptive_on         = false;
     let     min_adaptive_samples: u32 = 128;
     let mut photon_map_on  = true;
+    let mut spectral_bundles: u32 = 1;  // [B] cycles 1 -> 2 -> 4 -> 8
     let mut pixel_samples: Vec<u32>   = vec![0; (WIDTH * HEIGHT) as usize];
     let mut var_m2:   Vec<Color>    = vec![Color::default(); (WIDTH * HEIGHT) as usize];
     let mut adap_conv:    Vec<bool>   = vec![false; (WIDTH * HEIGHT) as usize];
@@ -1079,6 +1081,14 @@ fn main() {
                                     reset_accum!();
                                     window.request_redraw();
                                 }
+                                VirtualKeyCode::B => {
+                                    spectral_bundles = match spectral_bundles {
+                                        1 => 2, 2 => 4, 4 => 8, _ => 1,
+                                    };
+                                    println!("Spectral bundles: {spectral_bundles} wavelength(s) per dispersive path");
+                                    reset_accum!();
+                                    window.request_redraw();
+                                }
                                 VirtualKeyCode::R => {
                                     match scene_file::load(&file_scene_evt) {
                                         Ok(s) => {
@@ -1161,6 +1171,9 @@ fn main() {
                     let pm_str = if !photon_map_on && scene.photon_map.is_some() {
                         "  [photon map OFF]"
                     } else { "" };
+                    let sb_str = if spectral_bundles > 1 {
+                        format!("  bundles {spectral_bundles}")
+                    } else { String::new() };
                     let tm_str = if tonemapper == ToneMapper::AgX { "AgX" } else { "ACES" };
                     let cam_str = if cam_state_str.is_empty() {
                         format!("apt {:.2}  fov {:.0}°", cam_state.aperture, cam_state.vfov)
@@ -1168,8 +1181,8 @@ fn main() {
                         cam_state_str.to_string()
                     };
                     window.set_title(&format!(
-                        "rustracer — {} — {samples} spp  |  {cam_str}  exp {:.2}  {tm_str}{}{}{}{}",
-                        scene.name, exposure, sun_str, oidn_str, adaptive_str, pm_str,
+                        "rustracer — {} — {samples} spp  |  {cam_str}  exp {:.2}  {tm_str}{}{}{}{}{}",
+                        scene.name, exposure, sun_str, oidn_str, adaptive_str, pm_str, sb_str,
                     ));
                     last_title_update = Instant::now();
                 }
@@ -1181,7 +1194,7 @@ fn main() {
                     let pm = if photon_map_on { scene.photon_map.as_deref() } else { None };
                     render_tiles(&mut scratch, conv_mask, samples, strata, win_w, win_h, &camera,
                                  scene.world.as_ref(), &scene.background, &scene.lights, bg_scale,
-                                 pm, None, 1, 0);  // interactive preview: classic hero-wavelength paths
+                                 pm, None, spectral_bundles, 0);
 
                     accumulate_sample(&mut accumulator, &scratch,
                                       &mut pixel_samples, &mut var_m2, &adap_conv, &firefly);
