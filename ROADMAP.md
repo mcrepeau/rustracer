@@ -120,3 +120,31 @@ change; do it before the GIA parser lands, not after.
 `pull_assets.py` that fetches on demand, keyed by a manifest with checksums;
 CI caches the assets. Scene TOMLs keep working via the existing
 `scenes/assets/` resolution order.
+
+## 6. Under consideration: k-wavelength spectral bundles
+
+**Goal.** Today the renderer is spectral with one hero wavelength per path
+(k = 1): correct in expectation, but dispersion energy lands on few
+samples, so fire/fringes are the noisiest part of the image per spp
+(and FIRE_DESAT exists to keep that variance from biasing colour).
+
+**Design sketch.** Upgrade to k-wavelength bundles (Wilkie-style hero
+wavelength sampling): sample one primary lambda per path as today, plus
+k-1 satellite lambdas (k = 3-5) that share the same geometric path — same
+scatter/refraction events, only the Cauchy IOR differs per lambda, and
+Fresnel/absorption are evaluated per wavelength. Each lambda contributes
+CMF(lambda) * L(lambda) / p(lambda) to the same pixel.
+
+- Cost: ~2-4x per-path evaluation (IOR/refraction algebra is cheap; BVH
+  traversal and shadow rays, the real cost, are shared), for a large
+  variance reduction in fire — likely the biggest photorealism-per-sample
+  win left in the renderer.
+- Touch points: `Ray` carries a wavelength -> wavelength list;
+  `SpectralDielectric`/`SpectralMetal` evaluate per-lambda; NEE emission
+  `emitted_at` per lambda; photon `trace_photon` stores RGB from the
+  bundle; the CMF tint folds in once per lambda; `FIRE_DESAT` likely
+  drops to ~0.
+- Decision gate: prototype on the gem scene at fixed spp budget and
+  compare fire-region variance and spp-normalized render time vs k=1
+  before committing to the refactor (the Ray struct change ripples
+  through the whole renderer).
