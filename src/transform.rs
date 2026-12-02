@@ -388,6 +388,7 @@ mod tests {
         assert!((outward.z + 1.0).abs() < 1e-4, "outward.z = {}", outward.z);
     }
 
+    #[test]
     fn euler_y90_hit_point_and_normal() {
         // euler(0,90,0) must equal around_y(90): sphere (1,0,0) r=0.5 -> (0,0,-1), t=3.5
         let obj = Rotate::euler(sphere_at(1.0, 0.0, 0.0, 0.5), 0.0, 90.0, 0.0);

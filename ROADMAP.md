@@ -116,14 +116,24 @@ manual artifact-hunting/grading tool -- it needs scipy and human judgement).
 - CI: run it as its own workflow step (not blocking the unit-test job) so a
   red baseline does not send an automated harness down a rabbit hole.
 
-## 4. Tech debt: split scene_file.rs and material.rs
+## 4. Tech debt: split scene_file.rs and material.rs — IMPLEMENTED
 
-**Goal.** Both are ~1,650 lines and will grow with the GIA/mount work.
+**Status.** Done as a pure move (no behavior change), before the GIA
+parser landed. 184 tests pass, 0 warnings on both check configs, and the
+statistical image-regression baseline is unchanged.
 
-**Scope.** `scene_file.rs` -> parsing (serde structs) vs building
-(scene assembly); `material.rs` -> material families (dielectrics /
-metals / PBR / lights) into submodules. Pure move + re-export, no behavior
-change; do it before the GIA parser lands, not after.
+`material.rs` became `src/material/` with a family per file:
+`dielectric.rs` (SpectralDielectric), `metal.rs` (SpectralMetal),
+`pbr.rs` (PbrMaterial), `lights.rs` (DiffuseLight/BlackbodyLight),
+`volumetric.rs` (SSSMaterial/PearlMaterial) and `shared.rs`, the
+pub(crate) optics toolkit (Fresnel/Schlick, Smith GGX terms, E/ss LUTs,
+nacre) shared by metals and PBR. `mod.rs` re-exports everything so
+`crate::material::...` paths are unchanged.
+
+`scene_file.rs` became `src/scene_file/` with `config.rs` (serde types),
+`gem_builder.rs` (gem presets/absorption/validation), `build.rs` (scene
+assembly) and `mod.rs` (load/load_with + tests). Public API
+(`scene_file::load`, `load_with`) is unchanged.
 
 ## 5. Infrastructure (deferred): large assets out of git
 
