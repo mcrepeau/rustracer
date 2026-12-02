@@ -25,10 +25,6 @@ pub fn denoise_rgb(
         .image_dimensions(width as usize, height as usize);
     if !albedo.is_empty() && !normal.is_empty() {
         filter.albedo_normal(&albedo, &normal);
-        // cleanAux = true: the aux pass is a jitter-free single-ray pass with a
-        // constant white albedo, so the buffers are already clean — let OIDN
-        // trust them fully instead of prefiltering (which softened facet edges).
-        filter.clean_aux(true);
     }
     filter.filter(&color, &mut output).ok()?;
     Some(
