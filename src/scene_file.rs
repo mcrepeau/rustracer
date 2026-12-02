@@ -582,7 +582,8 @@ pub struct GemConfig {
     /// center.y = surface + support height from the cut geometry.
     pub center:          [f32; 3],
     /// Deterministic resting pose: "culet" (culet point down), "table"
-    /// (table facet down) or "girdle" (on the girdle edge).  Sets the
+    /// (table facet down), "pavilion" (one pavilion facet flat down —
+    /// side view) or "girdle" (on the girdle edge).  Sets the
     /// canonical tilt (added to `rotate[0]`) and adds the support height
     /// (from crown/pavilion/girdle geometry) to center.y so the lowest
     /// point touches the surface plane exactly — no physics.
@@ -884,6 +885,8 @@ fn build_gem(g: &GemConfig) -> Result<Arc<dyn Hittable>, String> {
         }
     };
 
+    let cut = g.cut.as_deref().unwrap_or("brilliant");
+
     // Placement: rotation pivots on the gem's own center.  `rest_on` picks a
     // canonical pose and computes center.y so the stone rests on y = 0 —
     // deterministic, no physics.
@@ -896,19 +899,32 @@ fn build_gem(g: &GemConfig) -> Result<Arc<dyn Hittable>, String> {
         let pavilion_h = radius * pavilion_angle.to_radians().tan();
         let girdle_h   = g.girdle_pct.unwrap_or(2.0) / 100.0 * 2.0 * radius;
         // Distance from the girdle centre down to the contact point/plane.
+        let pav_rad = pavilion_angle.to_radians();
         let (tilt, support) = match rest {
             "culet"  => (0.0,   pavilion_h + 0.5 * girdle_h),
             "table"  => (180.0, crown_h + 0.5 * girdle_h),
+            // Lie one pavilion facet flat on the surface: tilt by
+            // 180 - pavilion_angle; support = exact lowest-facet depth from
+            // the plane list (analytic fallback for step cuts).
+            "pavilion" => {
+                let tilt = 180.0 - pavilion_angle;
+                let support = if cut == "brilliant" {
+                    Diamond::new(center, radius, params.clone(), mat.clone())
+                        .support_below_center(tilt.to_radians())
+                } else {
+                    radius * pav_rad.sin() + 0.5 * girdle_h * pav_rad.cos()
+                };
+                (tilt, support)
+            }
             "girdle" => (90.0,  radius),
             other => return Err(format!(
-                "gem '{}': rest_on must be \"culet\", \"table\" or \"girdle\" (got '{other}')", g.report)),
+                "gem '{}': rest_on must be \"culet\", \"table\", \"pavilion\" or \"girdle\" (got '{other}')", g.report)),
         };
         angles[0] += tilt;
         center.y += support;   // center.y input = resting-surface height + gap
     }
 
     // Cut style: brilliant (round/oval) or a step-family preset.
-    let cut = g.cut.as_deref().unwrap_or("brilliant");
     let mut hittable: Arc<dyn Hittable> = match cut {
         "brilliant" =>
             Arc::new(Diamond::new(center, radius, params, mat)),
@@ -1253,10 +1269,11 @@ fn build_material(cfg: MaterialConfig, base: &std::path::Path) -> Result<Arc<dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ray::Ray;
 
     #[test]
     fn gem_rest_on_touches_floor_plane() {
-        for rest in ["culet", "table", "girdle"] {
+        for rest in ["culet", "table", "pavilion", "girdle"] {
             let text = format!(
                 "name = \"t\"
 [camera]
@@ -1279,11 +1296,14 @@ rest_on = \"{rest}\"
             );
             let file: SceneFile = toml::from_str(&text).unwrap();
             let h = build_gem(&file.gems[0]).unwrap();
-            let bb = h.bounding_box().unwrap();
+            // Ray-cast straight down through the gem centre: the hit point is
+            // the true contact point (a rotated AABB would be conservative).
+            let ray = Ray::new(Point3::new(0.0, -10.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+            let rec = h.hit(&ray, 0.001, f32::INFINITY).expect("downward ray must hit the gem");
             assert!(
-                (bb.min.y - 0.25).abs() < 0.03,
-                "rest_on={rest}: expected the lowest point at the surface y=0.25, got min.y = {}",
-                bb.min.y
+                (rec.p.y - 0.25).abs() < 0.01,
+                "rest_on={rest}: expected contact at the surface y=0.25, got y = {}",
+                rec.p.y
             );
         }
     }

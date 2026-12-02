@@ -219,8 +219,11 @@ def render_toml(f, args):
     girdle_mm = (f.get("girdle_pct_val") or 2.0) / 100.0 * w_mm   # girdle band thickness, mm
     crown_mm0 = w_mm * (f["crown_pct"] or 34.0) / 100.0          # crown height, mm
     # Support height (girdle centre -> contact point) for the chosen rest pose, mm.
+    import math
+    pav_ang = math.atan2(pav_mm, 0.5 * w_mm)          # pavilion angle from the report proportions
     support_mm = {"culet": pav_mm + 0.5 * girdle_mm,
                   "table": crown_mm0 + 0.5 * girdle_mm,
+                  "pavilion": 0.5 * w_mm * math.sin(pav_ang) + 0.5 * girdle_mm * math.cos(pav_ang),
                   "girdle": 0.5 * w_mm}[args.rest_on]
     # gem centre y: rest_on adds the support height to center.y, so center.y
     # carries only the surface height (chart top) plus the air gap.
@@ -462,7 +465,7 @@ def main():
     ap.add_argument("--material", default=None, help="override material preset (diamond|sapphire|ruby|emerald)")
     ap.add_argument("--cut", default=None, help="override cut preset (brilliant|step|princess|...)")
     ap.add_argument("--gap-mm", type=float, default=0.0, help="air gap under the stone, mm (default 0.0: contact, real shadow)")
-    ap.add_argument("--rest-on", choices=["culet", "table", "girdle"], default="culet",
+    ap.add_argument("--rest-on", choices=["culet", "table", "pavilion", "girdle"], default="culet",
                     help="resting pose emitted as rest_on (default culet: tip in contact)")
     ap.add_argument("--no-chart", dest="chart", action="store_false",
                     help="no grey chart card under the stone (default: card on, stone resting centered on it)")

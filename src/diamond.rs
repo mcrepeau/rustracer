@@ -90,6 +90,27 @@ pub struct Diamond {
 }
 
 impl Diamond {
+    /// Depth of the lowest facet plane below the gem centre after rotating by
+    /// `rx` radians about the local X axis (planes are centre-relative).  This is
+    /// the exact support height for a tilted resting pose.
+    pub fn support_below_center(&self, rx: f32) -> f32 {
+        // Planes are world-space (offsets include `center`); rotate about the
+        // centre, so use the centre-relative offset d - n.center and the rotated
+        // normal.  The -Y ray from the centre exits the solid at the tightest
+        // downward-facing plane.
+        let (s, c) = rx.sin_cos();
+        let mut best = f32::INFINITY;
+        for (n, d) in &self.planes {
+            let ny = c * n.y - s * n.z;               // (Rx * n).y
+            if ny < -1e-6 {
+                let d_rel = d - n.dot(self.center);
+                let t = d_rel / (-ny);
+                if t < best { best = t; }
+            }
+        }
+        if best.is_finite() { best } else { 0.0 }
+    }
+
     pub fn new(center: Point3, radius: f32, params: DiamondParams, mat: Arc<dyn Material>) -> Self {
         let r          = radius;
         let q          = params.oval_ratio.max(0.05);   // girdle stretch along X
