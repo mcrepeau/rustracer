@@ -217,9 +217,14 @@ def render_toml(f, args):
         chart_scale = (chart_width * size) / 18.0   # OBJ units are cm
         card_top = 0.4 * chart_scale                     # OBJ y max = 0.4 cm
     girdle_mm = (f.get("girdle_pct_val") or 2.0) / 100.0 * w_mm   # girdle band thickness, mm
-    # gem centre y: the culet tip sits at centre.y - (girdle_h/2 + pavilion_h),
-    # so the centre must include half the girdle band to rest the tip on the card
-    cy = (pav_mm + 0.5 * girdle_mm + args.gap_mm) * scale + card_top
+    crown_mm0 = w_mm * (f["crown_pct"] or 34.0) / 100.0          # crown height, mm
+    # Support height (girdle centre -> contact point) for the chosen rest pose, mm.
+    support_mm = {"culet": pav_mm + 0.5 * girdle_mm,
+                  "table": crown_mm0 + 0.5 * girdle_mm,
+                  "girdle": 0.5 * w_mm}[args.rest_on]
+    # gem centre y: rest_on adds the support height to center.y, so center.y
+    # carries only the surface height (chart top) plus the air gap.
+    cy = (support_mm + args.gap_mm) * scale + card_top
     dist = max(3.2 * size, 0.012)                  # still used for --lights scaling
     # Fixed default camera: look_at = stone centre, look_from = look_at + a fixed
     # offset, so framing is identical for every stone whatever the card height.
@@ -409,10 +414,12 @@ def render_toml(f, args):
     lines.append('cut             = "%s"' % cut)
     lines.append('material        = "%s"' % material)
     lines.append("polish          = 0.02                 # per-facet micro-tilt, radians (polish marks; 0 = optical-perfect)")
+    surface_y = card_top + args.gap_mm * scale if args.chart else args.gap_mm * scale
     if args.chart:
-        lines.append("center          = [0.0, %.5g, 0.0]   # pavilion (%.2f mm) + girdle/2 (%.3f mm) + %.6g mm gap on chart top y=%.6g" % (cy, pav_mm, 0.5 * girdle_mm, args.gap_mm, card_top))
+        lines.append("center          = [0.0, %.5g, 0.0]   # resting surface: chart top y=%.6g + %.6g mm gap" % (surface_y, card_top, args.gap_mm))
     else:
-        lines.append("center          = [0.0, %.5g, 0.0]   # pavilion (%.2f mm) + girdle/2 (%.3f mm) + %.6g mm gap above the floor" % (cy, pav_mm, 0.5 * girdle_mm, args.gap_mm))
+        lines.append("center          = [0.0, %.5g, 0.0]   # resting surface y=0 + %.6g mm gap" % (surface_y, args.gap_mm))
+    lines.append('rest_on         = "%s"              # deterministic rest pose; center.y = surface + support height from the cut' % args.rest_on)
     lines.append("scale_mm        = %.6g               # mm -> scene units (stone length = 1)" % scale)
     lines.append("")
     if not args.no_caustics:
@@ -454,7 +461,9 @@ def main():
     ap.add_argument("-o", "--output", default=None, help="output .toml (default: scenes/<report>.toml next to this script)")
     ap.add_argument("--material", default=None, help="override material preset (diamond|sapphire|ruby|emerald)")
     ap.add_argument("--cut", default=None, help="override cut preset (brilliant|step|princess|...)")
-    ap.add_argument("--gap-mm", type=float, default=0.0, help="air gap under the stone, mm (default 0.0: culet tip in contact, real shadow)")
+    ap.add_argument("--gap-mm", type=float, default=0.0, help="air gap under the stone, mm (default 0.0: contact, real shadow)")
+    ap.add_argument("--rest-on", choices=["culet", "table", "girdle"], default="culet",
+                    help="resting pose emitted as rest_on (default culet: tip in contact)")
     ap.add_argument("--no-chart", dest="chart", action="store_false",
                     help="no grey chart card under the stone (default: card on, stone resting centered on it)")
     ap.add_argument("--lights", action="store_true",

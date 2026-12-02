@@ -578,12 +578,14 @@ pub struct GemConfig {
     #[serde(default)]
     pub girdle_finish:   Option<String>,
     /// Girdle centre in scene units.  When `rest_on` is set, the y component
-    /// is recomputed so the stone touches the y = 0 plane (x/z are kept).
+    /// is treated as the resting-surface height (+ any air gap): the final
+    /// center.y = surface + support height from the cut geometry.
     pub center:          [f32; 3],
-    /// Deterministic resting pose on the y = 0 plane: "culet" (culet point
-    /// down), "table" (table facet down) or "girdle" (on the girdle edge).
-    /// Sets the canonical tilt (added to `rotate[0]`) and computes center.y
-    /// from the cut geometry so the lowest point touches the plane exactly.
+    /// Deterministic resting pose: "culet" (culet point down), "table"
+    /// (table facet down) or "girdle" (on the girdle edge).  Sets the
+    /// canonical tilt (added to `rotate[0]`) and adds the support height
+    /// (from crown/pavilion/girdle geometry) to center.y so the lowest
+    /// point touches the surface plane exactly — no physics.
     #[serde(default)]
     pub rest_on:         Option<String>,
     /// mm -> scene units applied to the size.
@@ -902,7 +904,7 @@ fn build_gem(g: &GemConfig) -> Result<Arc<dyn Hittable>, String> {
                 "gem '{}': rest_on must be \"culet\", \"table\" or \"girdle\" (got '{other}')", g.report)),
         };
         angles[0] += tilt;
-        center.y = support;
+        center.y += support;   // center.y input = resting-surface height + gap
     }
 
     // Cut style: brilliant (round/oval) or a step-family preset.
@@ -1270,7 +1272,7 @@ measurements_mm = [3.875, 3.875, 2.42]
 crown_pct = 13
 pavilion_pct = 44.5
 color_grade = \"D\"
-\n                 center = [0.0, 99.0, 0.0]
+\n                 center = [0.0, 0.25, 0.0]
 scale_mm = 0.258065
 rest_on = \"{rest}\"
 "
@@ -1279,8 +1281,8 @@ rest_on = \"{rest}\"
             let h = build_gem(&file.gems[0]).unwrap();
             let bb = h.bounding_box().unwrap();
             assert!(
-                bb.min.y.abs() < 0.03,
-                "rest_on={rest}: expected the lowest point at y=0, got min.y = {}",
+                (bb.min.y - 0.25).abs() < 0.03,
+                "rest_on={rest}: expected the lowest point at the surface y=0.25, got min.y = {}",
                 bb.min.y
             );
         }
