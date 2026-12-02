@@ -80,3 +80,43 @@ tips overlap the girdle.
 ring (band + 4 prongs holding the stone); gem-to-mount contact is clean at
 2048 spp; 0 warnings, tests pass; works with `rest_on`-style poses via the
 mount's own seating math.
+
+## 3. Testing: statistical image-regression baselines
+
+**Goal.** Unit tests can't catch rendering regressions (the dead photon map
+and firefly-clamp issues shipped because nothing measured output). Add a
+cheap, robust image-level guard to complement `render_qa.py` (which stays a
+manual artifact-hunting/grading tool -- it needs scipy and human judgement).
+
+**Scope / design.**
+- An `#[ignore]`d cargo test renders a small fixed scene (e.g. `bench.toml`
+  64x64, ~32 spp, fixed seeds; a few seconds) and asserts *statistics*, not
+  pixels: mean luminance per region (floor / gem bbox / background), p50,
+  p99, against baselines committed as JSON.
+- Tolerances sized to measured cross-platform drift (run twice on each OS,
+  band = 3x observed spread). Pixel-exact/PSNR thresholds are forbidden --
+  they false-fail on every legitimate change.
+- On failure the test prints old vs new per statistic and the rebaseline
+  command; baseline updates must be an explicit, separate commit so a
+  reviewer (or agent) decides "intended change" vs "regression" instead of
+  reflexively fixing the test.
+- CI: run it as its own workflow step (not blocking the unit-test job) so a
+  red baseline does not send an automated harness down a rabbit hole.
+
+## 4. Tech debt: split scene_file.rs and material.rs
+
+**Goal.** Both are ~1,650 lines and will grow with the GIA/mount work.
+
+**Scope.** `scene_file.rs` -> parsing (serde structs) vs building
+(scene assembly); `material.rs` -> material families (dielectrics /
+metals / PBR / lights) into submodules. Pure move + re-export, no behavior
+change; do it before the GIA parser lands, not after.
+
+## 5. Infrastructure (deferred): large assets out of git
+
+**Goal.** HDR environments (91 MiB and growing) move off-repo later.
+
+**Scope.** Keep as-is for now; when it happens: S3 (or similar) hosting +
+`pull_assets.py` that fetches on demand, keyed by a manifest with checksums;
+CI caches the assets. Scene TOMLs keep working via the existing
+`scenes/assets/` resolution order.
