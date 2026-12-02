@@ -52,6 +52,8 @@ pub struct RenderConfig {
     pub optics:          Option<String>,
     pub frames:          Option<u32>,
     pub spin:            Option<f32>,
+    pub spectral_bundles: Option<u32>,
+    pub seed:            Option<u64>,
     #[cfg(feature = "denoise")]
     pub denoise:         Option<f32>,
 }
@@ -105,6 +107,8 @@ impl RenderConfig {
         if let Some(v) = self.distortion       { r.distortion = v.clamp(0.0, 1.0); }
         if let Some(v) = self.frames           { r.frames = Some(v); }
         if let Some(v) = self.spin             { r.spin = Some(v); }
+        if let Some(v) = self.spectral_bundles { r.spectral_bundles = v.clamp(1, 8); }
+        if let Some(v) = self.seed             { r.seed = v; }
         if let Some(s) = &self.tonemapper {
             r.tonemapper = match s.to_lowercase().as_str() {
                 "agx"  => ToneMapper::AgX,

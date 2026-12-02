@@ -194,6 +194,23 @@ pub fn spectral_fire_rgb(lambda: f32) -> Color {
     Color::new(c[0] * n[0], c[1] * n[1], c[2] * n[2])
 }
 
+/// Wavelength `i` of a k-wavelength bundle (shifted hero-wavelength sampling,
+/// Wilkie et al. 2014): the hero plus k-1 satellites at fixed spectral offsets
+/// that tile [380, 700] nm, so every bundle covers the visible range evenly no
+/// matter where the hero landed.  `i = 0` returns the hero itself.
+///
+/// The renderer splits a camera path into one sub-path per bundle wavelength at
+/// the first dispersive refraction; each sub-path is an ordinary single-wavelength
+/// path, so the bundle estimate stays unbiased while the per-path wavelength set
+/// is stratified across the spectrum.
+pub fn shifted_lambdas(hero: f32, i: u32, k: u32) -> f32 {
+    const SPAN: f32 = 700.0 - 380.0;
+    let hero = hero.clamp(380.0, 700.0);
+    if k <= 1 { return hero; }
+    let off = (i % k) as f32 * (SPAN / k as f32);
+    380.0 + (hero - 380.0 + off) % SPAN
+}
+
 /// Planck spectral radiance, un-normalised.
 ///
 /// Returns a relative power value proportional to B(λ, T).  To get a
@@ -281,6 +298,34 @@ pub fn cauchy_ior(lambda_nm: f32, b: f32, c: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_lambdas_stratify_the_visible_range() {
+        // k=4, hero near the lower bound: satellites at +80 nm steps.
+        assert!((shifted_lambdas(400.0, 0, 4) - 400.0).abs() < 1e-5);
+        assert!((shifted_lambdas(400.0, 1, 4) - 480.0).abs() < 1e-5);
+        assert!((shifted_lambdas(400.0, 2, 4) - 560.0).abs() < 1e-5);
+        assert!((shifted_lambdas(400.0, 3, 4) - 640.0).abs() < 1e-5);
+        // Hero near the upper bound: offsets wrap back past 380.
+        // 680 + 80 = 760 -> 380 + (300 + 80) % 320 = 440.
+        assert!((shifted_lambdas(680.0, 1, 4) - 440.0).abs() < 1e-5);
+        // All wavelengths stay inside [380, 700] and are spread for any hero.
+        for hero in [380.0f32, 417.3, 550.0, 681.2, 700.0] {
+            let mut lams = [0.0f32; 8];
+            for (i, slot) in lams.iter_mut().enumerate() { *slot = shifted_lambdas(hero, i as u32, 8); }
+            for l in lams {
+                assert!((380.0..=700.0).contains(&l), "lambda {l} out of range for hero {hero}");
+            }
+            for a in 0..8 {
+                for b in (a + 1)..8 {
+                    assert!((lams[a] - lams[b]).abs() > 1.0,
+                        "bundle wavelengths must be spread, hero {hero}: {lams:?}");
+                }
+            }
+        }
+        // k=1 degrades to the hero itself, clamped into the visible range.
+        assert!((shifted_lambdas(715.0, 0, 1) - 700.0).abs() < 1e-5);
+    }
 
     #[test]
     fn normalization_mean_is_white() {

@@ -144,30 +144,24 @@ assembly) and `mod.rs` (load/load_with + tests). Public API
 CI caches the assets. Scene TOMLs keep working via the existing
 `scenes/assets/` resolution order.
 
-## 6. Under consideration: k-wavelength spectral bundles
+## 6. k-wavelength spectral bundles — IMPLEMENTED (opt-in), evaluated
 
-**Goal.** Today the renderer is spectral with one hero wavelength per path
-(k = 1): correct in expectation, but dispersion energy lands on few
-samples, so fire/fringes are the noisiest part of the image per spp
-(and FIRE_DESAT exists to keep that variance from biasing colour).
+**Status.** Implemented as `--spectral-bundles k` (1-8, default 1 = previous
+behaviour exactly; also a `spectral_bundles` config/preset key). Design and
+measurement in DESIGN.md ("k-wavelength spectral bundles"). Summary:
 
-**Design sketch.** Upgrade to k-wavelength bundles (Wilkie-style hero
-wavelength sampling): sample one primary lambda per path as today, plus
-k-1 satellite lambdas (k = 3-5) that share the same geometric path — same
-scatter/refraction events, only the Cauchy IOR differs per lambda, and
-Fresnel/absorption are evaluated per wavelength. Each lambda contributes
-CMF(lambda) * L(lambda) / p(lambda) to the same pixel.
-
-- Cost: ~2-4x per-path evaluation (IOR/refraction algebra is cheap; BVH
-  traversal and shadow rays, the real cost, are shared), for a large
-  variance reduction in fire — likely the biggest photorealism-per-sample
-  win left in the renderer.
-- Touch points: `Ray` carries a wavelength -> wavelength list;
-  `SpectralDielectric`/`SpectralMetal` evaluate per-lambda; NEE emission
-  `emitted_at` per lambda; photon `trace_photon` stores RGB from the
-  bundle; the CMF tint folds in once per lambda; `FIRE_DESAT` likely
-  drops to ~0.
-- Decision gate: prototype on the gem scene at fixed spp budget and
-  compare fire-region variance and spp-normalized render time vs k=1
-  before committing to the refactor (the Ray struct change ripples
-  through the whole renderer).
+- Not Wilkie-style shared-geometry satellites: with RGB lights the CMF
+  tint is the only per-wavelength colour signal, and averaging k tints per
+  path erases fire. The implementation is a geometric split at the first
+  dispersive refraction, satellites weighted by Fresnel transmittance
+  ratios (unbiased; external reflection intentionally not split).
+- Statistical tests pin k=1 vs k=4 mean equality (clear and dispersive gems);
+  the image-regression baseline is unchanged at the default k=1.
+- Decision-gate measurement (512^2 gem scene, 2 seeds, 2048spp reference):
+  unbiased; ~24% faster at equal per-wavelength sample count; equal-time
+  fire-fringe noise ~16% lower at preview spp (16-64), a wash at 256.
+- Verdict: keep opt-in. Previews are OIDN-denoised and finals run high spp,
+  so no preset change; revisit if a future noise profile shifts (e.g. a
+  spectral HDRI with narrow light sources would restore the bundle's win).
+- Photon tracing stays single-wavelength (independent per photon); the
+  camera-path split does not touch the photon pass.

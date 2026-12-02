@@ -9,7 +9,9 @@ pub struct Ray {
     /// Hero wavelength in nanometres [380, 700].  Set once per camera ray and
     /// preserved through all scatters via `Ray::scatter_from`.  Used by
     /// SpectralDielectric to select the wavelength-dependent IOR via Cauchy's
-    /// equation; non-spectral materials ignore it.
+    /// equation; non-spectral materials ignore it.  With `--spectral-bundles k`
+    /// the renderer splits the first dispersive refraction into k sub-rays,
+    /// one per shifted bundle wavelength, each carrying its own value here.
     pub wavelength:        f32,
     /// Set to true after the first dispersive refraction in a path.  Subsequent
     /// SpectralDielectric refractions use (1,1,1) attenuation so the CMF weight

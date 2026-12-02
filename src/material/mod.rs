@@ -16,6 +16,7 @@ pub use lights::{BlackbodyLight, DiffuseLight};
 pub use metal::{SpectralMetal, SpectralMetalVariant};
 pub use pbr::PbrMaterial;
 pub use volumetric::{PearlMaterial, SSSMaterial, clear_pearl_sun_dir, set_pearl_sun_dir};
+pub(crate) use shared::fresnel_dielectric;  // renderer: k-wavelength bundle split
 
 use std::f32::consts::PI;
 use rand::RngCore;

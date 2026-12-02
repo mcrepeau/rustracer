@@ -44,6 +44,14 @@ pub trait Material: Send + Sync {
     /// True if this material emits light -- makes the host shape NEE-sampleable.
     fn is_emissive(&self) -> bool { false }
 
+    /// Cauchy coefficients (B, C) if this is a dispersive dielectric whose
+    /// refraction geometry can be re-derived at another wavelength -- used by
+    /// the renderer to split the first dispersive refraction of a path into
+    /// k-wavelength sub-paths (`--spectral-bundles k`).  Only `SpectralDielectric`
+    /// returns `Some`.  Default `None`: all other materials keep the classic
+    /// single hero-wavelength behaviour.
+    fn dispersive_cauchy(&self) -> Option<(f32, f32)> { None }
+
     /// Evaluate the full specular BRDF × cos(θ_i) for outgoing direction `wi`.
     /// Returns a non-zero Color only for materials that implement specular NEE.
     fn specular_brdf_cos(&self, _r_in: &Ray, _rec: &HitRecord<'_>, _wi: Vec3) -> Color {

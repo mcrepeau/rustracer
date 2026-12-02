@@ -59,6 +59,7 @@ impl Default for SpectralDielectric {
 
 impl Material for SpectralDielectric {
     fn casts_caustics(&self) -> bool { true }
+    fn dispersive_cauchy(&self) -> Option<(f32, f32)> { Some((self.cauchy_b, self.cauchy_c)) }
     fn scatter(&self, r_in: &Ray, rec: &HitRecord<'_>, rng: &mut dyn RngCore) -> Option<ScatterRecord> {
         let ior = cauchy_ior(r_in.wavelength, self.cauchy_b, self.cauchy_c);
         let (direction, reflected) = dielectric_boundary(ior, r_in, rec, rng);

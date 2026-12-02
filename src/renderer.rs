@@ -2,7 +2,8 @@ use std::sync::Arc;
 use image::Rgb32FImage;
 use crate::camera::Camera;
 use crate::hittable::{Hittable, HittableList};
-use crate::material::{clear_pearl_sun_dir, set_pearl_sun_dir};
+use crate::material::{clear_pearl_sun_dir, fresnel_dielectric, set_pearl_sun_dir};
+use crate::spectrum::{cauchy_ior, spectral_fire_rgb, shifted_lambdas};
 use crate::pdf::{CosinePdf, HittablePdf, Pdf};
 use crate::photon::PhotonMap;
 use crate::ray::Ray;
@@ -368,7 +369,26 @@ fn env_pdf_value(dir: Vec3, background: &Background) -> f32 {
 // ── Path tracer ───────────────────────────────────────────────────────────────
 
 /// `bg_scale` is multiplied into the background sample only (not scene hits).
-pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMap>, pm_scale: f32, rng: &mut impl Rng) -> Color {
+///
+/// `bundle_k` is the k-wavelength spectral bundle size (1 = classic hero
+/// wavelength).  At the FIRST refraction into a dispersive medium the path
+/// splits into `bundle_k` sub-paths, one per wavelength of the shifted hero
+/// bundle; the accumulated contribution is
+///
+///   (1/k) * [ tint(λh) * L(λh)                      hero, weight 1
+///            + Σ_i T(λ_i)/T(λh) * tint(λ_i) * L(λ_i) ]   satellites, i=1..k-1
+///
+/// with T = Fresnel transmittance of the refracted branch at each wavelength.
+/// The hero sub-path keeps the branch-sampled weight 1 (its expectation is the
+/// full per-λ boundary term); each satellite deterministically evaluates the
+/// transmitted branch at λ_i, importance-corrected by the branch probability
+/// T(λh) it did not get to sample.  Summed over both Fresnel-outcome
+/// populations of paths the estimator is unbiased: reflected paths contribute
+/// R(λh)·L_rf(λh) at full weight exactly as with k=1, so external reflections
+/// are unaffected.  Sub-paths carry `spectral_weighted = true`, so they cannot
+/// re-split (recursion depth is bounded at 1) and their interior
+/// reflection/refraction decisions are sampled at their own wavelength.
+pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMap>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng) -> Color {
     let mut throughput           = Color::new(1.0, 1.0, 1.0);
     let mut color                = Color::default();
     let mut ray                  = *r;
@@ -447,6 +467,48 @@ pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights:
                             let p_mat_brdf = rec.mat.specular_sampling_pdf(&ray, &rec, sr.ray.direction);
                             if p_mat_brdf > 0.0 {
                                 prev_spec_sun_weight = (p_mat_brdf * p_mat_brdf) / (p_mat_brdf * p_mat_brdf + p_sun * p_sun).max(1e-8);
+                            }
+                        }
+                    }
+                    // ── k-wavelength spectral bundle split ─────────────────────
+                    // Fires once per path, at the first refraction into a dispersive
+                    // medium: `spectral_weighted` flips false -> true exactly there,
+                    // and only SpectralDielectric offers Cauchy coefficients (metals
+                    // flip the flag too but tint achromatically — no split).
+                    // The path ends here; each bundle wavelength contributes a full
+                    // sub-path. See ray_color doc for the (unbiased) weights.
+                    if bundle_k > 1 && !ray.spectral_weighted && sr.ray.spectral_weighted {
+                        if let Some((cb, cc)) = rec.mat.dispersive_cauchy() {
+                            let unit  = ray.direction.unit();
+                            let cos_i = (-unit).dot(rec.normal).min(1.0);
+                            let ior_h = cauchy_ior(ray.wavelength, cb, cc);
+                            let ratio_h = if rec.front_face { 1.0 / ior_h } else { ior_h };
+                            let t_h = 1.0 - fresnel_dielectric(cos_i, ratio_h);
+                            if t_h > 1e-6 {
+                                // Hero sub-path: branch-sampled at λh, weight 1;
+                                // sr.attenuation already carries tint(λh).
+                                let mut sum = throughput * sr.attenuation
+                                    * ray_color(&sr.ray, world, background, lights, bg_scale,
+                                                photon_map, pm_scale, bundle_k, rng);
+                                for i in 1..bundle_k {
+                                    let lam    = shifted_lambdas(ray.wavelength, i, bundle_k);
+                                    let ior_i  = cauchy_ior(lam, cb, cc);
+                                    let ratio_i = if rec.front_face { 1.0 / ior_i } else { ior_i };
+                                    let t_i    = 1.0 - fresnel_dielectric(cos_i, ratio_i);
+                                    // Satellite follows the hero's refracted branch.
+                                    // TIR at λ_i means the transmitted term is zero
+                                    // there — skip (unbiased).
+                                    if let Some(dir_i) = unit.refract(rec.normal, ratio_i) {
+                                        let mut sub = Ray::scatter_from(rec.p, dir_i, &ray);
+                                        sub.wavelength = lam;
+                                        sub.spectral_weighted = true;
+                                        sum += throughput * (t_i / t_h) * spectral_fire_rgb(lam)
+                                            * ray_color(&sub, world, background, lights, bg_scale,
+                                                        photon_map, pm_scale, bundle_k, rng);
+                                    }
+                                }
+                                color += sum / bundle_k as f32;
+                                break;
                             }
                         }
                     }
@@ -666,6 +728,8 @@ pub fn render_tiles(
     bg_scale:    f32,
     photon_map:  Option<&PhotonMap>,
     frame_time:  Option<(f32, f32)>,
+    bundle_k:    u32,
+    seed:        u64,
 ) {
     let w        = width  as usize;
     let w_denom  = (width  - 1).max(1) as f32;
@@ -687,7 +751,8 @@ pub fn render_tiles(
         // Still fully deterministic — each row's stream depends only on (row, sample).
         let mut rng = SmallRng::seed_from_u64(
             (row as u64).wrapping_mul(0x9E3779B97F4A7C15)
-                ^ (sample_idx as u64).wrapping_mul(6364136223846793005),
+                ^ (sample_idx as u64).wrapping_mul(6364136223846793005)
+                ^ seed.wrapping_mul(0xD1B54A32D192ED03),
         );
         for (col, out) in row_buf.iter_mut().enumerate() {
             let i = row * w + col;
@@ -726,9 +791,92 @@ pub fn render_tiles(
             }
             // Sample a hero wavelength uniformly over the visible spectrum.
             cam_ray.wavelength = rng.gen_range(380.0_f32..700.0);
-            *out = ray_color(&cam_ray, world, background, lights, bg_scale, photon_map, pm_scale, &mut rng);
+            *out = ray_color(&cam_ray, world, background, lights, bg_scale, photon_map, pm_scale, bundle_k, &mut rng);
         }
     });
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    //! Statistical validation of the k-wavelength spectral bundle split.
+    //!
+    //! A camera stares through a SpectralDielectric sphere at an emissive
+    //! sphere, with a black background: every ray refracts (or reflects off)
+    //! the gem, so `bundle_k > 1` exercises the split on essentially every
+    //! path.  With a clear gem (cauchy_c = 0) satellites follow the hero's
+    //! geometry exactly; with a dispersive one (diamond-like C) they refract
+    //! at their own IOR.  In both cases the k=1 and k=4 estimators must agree
+    //! in expectation — the tests compare fixed-seed Monte Carlo means.
+    use super::*;
+    use crate::camera::Camera;
+    use crate::hittable::HittableList;
+    use crate::material::{DiffuseLight, SpectralDielectric};
+    use crate::sphere::Sphere;
+    use crate::texture::Texture;
+    use crate::vec3::{Color, Point3, Vec3};
+    use rand::rngs::SmallRng;
+    use rand::SeedableRng;
+
+    fn render_mean(cauchy_c: f32, bundle_k: u32, samples: u32) -> Color {
+        let gem = Sphere::new(
+            Point3::new(0.0, 0.0, 0.0), 1.0,
+            std::sync::Arc::new(SpectralDielectric {
+                cauchy_b: 2.395, cauchy_c, absorption: Color::new(0.0, 0.0, 0.0),
+            }),
+        );
+        let lamp = Sphere::new(
+            Point3::new(0.0, 0.0, 4.0), 2.0,
+            std::sync::Arc::new(DiffuseLight { emit: Texture::Solid(Color::new(5.0, 5.0, 5.0)) }),
+        );
+        let mut world = HittableList::new();
+        world.add(gem);
+        world.add(lamp);
+        let lights = HittableList::new();
+        let background = Background::Solid(Color::new(0.0, 0.0, 0.0));
+        // Camera close enough that every jittered ray passes through the gem.
+        let camera = Camera::new(
+            Point3::new(0.0, 0.0, -2.0), Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0), 10.0, 1.0, 0.0, 2.0, 0,
+        );
+        let mut rng = SmallRng::seed_from_u64(0xBEEF);
+        let mut acc = Color::default();
+        for _ in 0..samples {
+            // Tight jitter around the frame centre keeps all rays on the gem.
+            let u = 0.5 + rng.gen::<f32>() * 0.02;
+            let v = 0.5 + rng.gen::<f32>() * 0.02;
+            let mut r = camera.get_ray(u, v, &mut rng);
+            r.wavelength = rng.gen_range(380.0_f32..700.0);
+            acc += ray_color(&r, &world, &background, &lights, 1.0, None, 1.0, bundle_k, &mut rng);
+        }
+        acc / samples as f32
+    }
+
+    fn assert_close(a: Color, b: Color, tol_rel: f32, ctx: &str) {
+        // Tolerance relative to the largest channel of the k=1 reference.
+        let scale = a.x.max(a.y).max(a.z).max(1e-6);
+        for (x, y) in [(a.x, b.x), (a.y, b.y), (a.z, b.z)] {
+            assert!(
+                (x - y).abs() <= tol_rel * scale,
+                "{ctx}: k=1 gave {a:?}, k=4 gave {b:?} (tolerance {}% of {scale})", tol_rel * 100.0
+            );
+        }
+    }
+
+    #[test]
+    fn bundles_match_single_wavelength_clear_gem() {
+        let n = if cfg!(debug_assertions) { 1_500 } else { 6_000 };
+        let single = render_mean(0.0, 1, n);
+        let bundle = render_mean(0.0, 4, n);
+        assert_close(single, bundle, 0.10, "clear gem (identical satellite geometry)");
+    }
+
+    #[test]
+    fn bundles_match_single_wavelength_dispersion() {
+        let n = if cfg!(debug_assertions) { 1_500 } else { 6_000 };
+        let single = render_mean(0.023, 1, n);
+        let bundle = render_mean(0.023, 4, n);
+        assert_close(single, bundle, 0.12, "dispersive gem (satellites refract at own IOR)");
+    }
 }
 
 #[cfg(test)]

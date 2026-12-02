@@ -79,7 +79,7 @@ fn bench_scene(scene: &SceneData, scratch: &mut Vec<Color>, samples: u32) -> Dur
     let strata = compute_strata(samples);
     let t0 = Instant::now();
     for s in 0..samples {
-        render_tiles(scratch, None, s, strata, WIDTH, HEIGHT, &camera, world, &scene.background, &scene.lights, 1.0, scene.photon_map.as_deref(), None);
+        render_tiles(scratch, None, s, strata, WIDTH, HEIGHT, &camera, world, &scene.background, &scene.lights, 1.0, scene.photon_map.as_deref(), None, 1, 0);
     }
     t0.elapsed()
 }
@@ -155,6 +155,8 @@ pub(crate) struct RenderArgs {
     pub(crate) no_photon_map:    bool,
     pub(crate) frames:          Option<u32>,
     pub(crate) spin:            Option<f32>,
+    pub(crate) spectral_bundles: u32,
+    pub(crate) seed:             u64,
     #[cfg(feature = "denoise")]
     pub(crate) denoise:    Option<f32>,
 }
@@ -180,6 +182,8 @@ impl Default for RenderArgs {
             no_photon_map:   false,
             frames:          None,
             spin:            None,
+            spectral_bundles: 1,
+            seed:             0,
             #[cfg(feature = "denoise")]
             denoise:    None,
         }
@@ -249,6 +253,8 @@ fn print_help() {
     println!("  --vignette <f> / --distortion <k>      vignette / distortion");
     println!("  --convergence <pct> / --min-samples <n> convergence_pct / min_samples (with --adaptive)");
     println!("  --no-photon-map                        no_photon_map = true  (disable caustic photon map)");
+  println!("  --spectral-bundles <k>                 spectral_bundles = k  (1-8 wavelengths per dispersive path, default 1)");
+  println!("  --seed <n>                             seed = n  (independent RNG stream for noise studies, default 0)");
 }
 
 #[cfg(feature = "denoise")]
@@ -319,6 +325,10 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--min-samples"   => r.min_samples = val!().parse::<u32>()
                 .map_err(|e| format!("--min-samples: {e}"))?,
             "--no-photon-map" => r.no_photon_map = true,
+            "--spectral-bundles" => r.spectral_bundles = val!().parse::<u32>()
+                .map_err(|e| format!("--spectral-bundles: {e}"))?.clamp(1, 8),
+            "--seed"          => r.seed = val!().parse::<u64>()
+                .map_err(|e| format!("--seed: {e}"))?,
             "--firefly"       => r.firefly.clamp = val!().parse::<f32>().map_err(|e| format!("--firefly: {e}"))?,
             "--firefly-floor" => r.firefly.abs_floor = val!().parse::<f32>().map_err(|e| format!("--firefly-floor: {e}"))?,
             "--aperture"      => r.aperture   = Some(val!().parse::<f32>().map_err(|e| format!("--aperture: {e}"))?),
@@ -400,6 +410,9 @@ fn run_render(args: RenderArgs) {
         println!("Optics:     vignette {:.3}  barrel {:.3}", args.vignette, args.distortion);
     }
     if args.no_photon_map { println!("Photon map: off"); }
+    if args.spectral_bundles > 1 {
+        println!("Bundles:    {} wavelengths per dispersive path", args.spectral_bundles);
+    }
     #[cfg(feature = "denoise")]
     if let Some(blend) = args.denoise {
         if blend < 1.0 { println!("Denoiser:   OIDN ({:.0}% blend)", blend * 100.0); }
@@ -473,7 +486,7 @@ fn run_render(args: RenderArgs) {
                          scene.world.as_ref(), &scene.background,
                          &scene.lights, 1.0,
                          scene.photon_map.as_deref(),
-                         frame_time);
+                         frame_time, args.spectral_bundles, args.seed);
 
             accumulate_sample(&mut accumulator, &scratch,
                               &mut pixel_samples, &mut var_m2, &adap_conv, &args.firefly);
@@ -1168,7 +1181,7 @@ fn main() {
                     let pm = if photon_map_on { scene.photon_map.as_deref() } else { None };
                     render_tiles(&mut scratch, conv_mask, samples, strata, win_w, win_h, &camera,
                                  scene.world.as_ref(), &scene.background, &scene.lights, bg_scale,
-                                 pm, None);
+                                 pm, None, 1, 0);  // interactive preview: classic hero-wavelength paths
 
                     accumulate_sample(&mut accumulator, &scratch,
                                       &mut pixel_samples, &mut var_m2, &adap_conv, &firefly);

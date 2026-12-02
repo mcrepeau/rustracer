@@ -36,6 +36,37 @@ where possible), and the rejected alternative.
   lavender; the grey-environment probe showed the cast was neutral after the
   fix, so it stays mild rather than zero.
 
+## k-wavelength spectral bundles (`--spectral-bundles k`, default 1)
+
+Optional upgrade of the hero-wavelength scheme (ROADMAP item 6). A pure
+Wilkie-style "shared geometric path" bundle is *wrong* for this renderer:
+lights and the environment are RGB, so the only per-wavelength colour signal
+is the CMF tint — averaging k shifted tints per path would drive every path
+toward white and erase fire. Instead the renderer performs a **geometric
+split at the first dispersive refraction**:
+
+- The hero sub-path continues exactly as with k=1 (branch-sampled at its own
+  wavelength, weight 1, tint already folded into attenuation).
+- Each satellite (k-1 of them, at fixed shifted offsets tiling [380, 700] nm,
+  `spectrum::shifted_lambdas`) re-derives the refracted direction at its own
+  Cauchy IOR, carries its own `spectral_fire_rgb` tint, and is weighted
+  `T(lambda_i) / T(lambda_h)` — the Fresnel transmittance ratio that
+  importance-corrects the branch the hero chose. TIR at a satellite's
+  wavelength skips it (its transmitted term is zero). The fan is averaged
+  with 1/k.
+- External Fresnel reflection is NOT split: paths that reflect keep the full
+  k=1 estimator, which is what keeps the estimate unbiased (the reflected
+  term R(lambda)·L_rf must not shrink by 1/k).
+- Sub-paths carry `spectral_weighted = true`, so they cannot re-split:
+  recursion depth is bounded at 1.
+
+Measurement (512^2, gem scene, two seeds, vs a 2048spp k=1 reference):
+unbiased (difference from reference fully explained by noise scale); ~24%
+faster at equal per-wavelength sample count (shared camera/entry segments);
+equal-time fire-fringe noise ~16% lower in the low-spp regime (16-64 spp),
+a wash at 256 spp. Kept opt-in: the win is real but modest, previews are
+OIDN-denoised anyway, and the photon pass remains single-wavelength.
+
 ## Photon-map caustics (`src/photon.rs`)
 
 - Emission disk is sized to **caustic-caster bounds** (`Material::
