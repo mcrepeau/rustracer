@@ -103,8 +103,8 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
 - AgX is the default (gentle highlight rolloff). `--tonemapper aces` is used
   for gem finals: measured p0.5 44 -> 14 on the reference scene — deeper
   blacks and brighter glints, which reads as "brilliance".
-- Exposure is a linear pre-tonemap multiplier (1.0 default; lifestyle shots
-  use ~1.15 to taste).
+- Exposure is a linear pre-tonemap multiplier (1.0 default; hand-held-style
+  shots may use ~1.15 to taste).
 
 ## OIDN denoising
 

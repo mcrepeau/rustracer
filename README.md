@@ -39,7 +39,6 @@ usual look in `renderer.toml` once, then render a series with almost no flags:
 # renderer.toml — every key optional; unknown keys are ignored (e.g. `denoise` without the feature)
 samples = 64
 denoise = 1.0            # needs --features denoise
-optics = "strong"        # off | gentle | strong
 exposure = 1.15
 firefly_clamp = 8.0
 firefly_floor = 5.0
@@ -54,15 +53,15 @@ no_photon_map = false
 width = 960
 height = 600
 output = "out.png"
-scene = "scenes/702531654_lifestyle.toml"
+scene = "scenes/702531654.toml"
 frames = 1
 spin = 0.0
 tonemapper = "agx"       # agx | aces
 ```
 
 ```sh
-rustracer --render --scene scenes/702531654_lifestyle.toml --preset lifestyle --output lifestyle.png
-# logs "Config: presets/lifestyle.toml  (preset lifestyle)"; any explicit flag still wins, e.g. --samples 8
+rustracer --render --scene scenes/702531654.toml --preset final --output out.png
+# logs "Config: presets/final.toml  (preset final)"; any explicit flag still wins, e.g. --samples 8
 ```
 
 ### Presets (shipped as readable files in `presets/`)
@@ -72,15 +71,12 @@ rustracer --render --scene scenes/702531654_lifestyle.toml --preset lifestyle --
 | `preview` | `presets/preview.toml` | 16 spp + OIDN 0.6 — fast iteration (~0.4 s at 640x400) |
 | `final` | `presets/final.toml` | 256 spp + OIDN 0.8 + `firefly_clamp = 0` + ACES — shipping stills (glints survive; use 512 spp for hero shots) |
 | `reference` | `presets/reference.toml` | adaptive, 99% convergence, min 128 spp, cap 4096 spp, raw — ground truth for A/B |
-| `lifestyle` | `presets/lifestyle.toml` | final + `exposure = 1.15` + `optics = "strong"` — the phone-photo look (pair with `report_to_toml.py --lifestyle`) |
 
 Add your own by dropping a file in `presets/` (or anywhere, via `--config PATH`).
 
-Scene presets vs render presets stay separate on purpose: `report_to_toml.py --lifestyle`
-writes *staging* into the generated scene TOML (world content — floor, backdrop, bounce
-lights), while `presets/*.toml` hold *renderer* settings (spp, optics, exposure). They compose — generate the scene with `--lifestyle`, shoot it with
-`--preset lifestyle` — and they don't mix because one describes the world, the other
-the camera and the compute.
+Generated scene TOMLs describe the *world* (floor, backdrop, lights), while
+`presets/*.toml` hold *renderer* settings (spp, exposure, tonemapper) — one describes
+the scene content, the other the camera and the compute, so they never mix.
 
 ### Headless render options (CLI)
 
@@ -94,7 +90,6 @@ the camera and the compute.
 --output <path>      output PNG path, or a directory in animation mode (default: auto-generated)
 --tonemapper <name>  agx or aces (default: agx)
 --adaptive           adaptive sampling: run until the convergence target is reached
---optics <name>      lens-look recipe: off / gentle / strong (config key `optics`)
 --frames <n>         render only the first N frames of a scene animation; 1 = single still (default: all)
 --spin <deg>         override every [[gems]] spin; render one crisp still per angle
 --denoise [strength] run OIDN after render; optional blend in [0.0, 1.0] (default: 1.0; requires the denoise feature)
@@ -138,38 +133,12 @@ conserved — the kernel normaliser is rescaled for the effective radius.
 `--aperture` / `--focus-dist` override the scene camera (DOF; the scene's autofocus
 focus is used when `--focus-dist` is omitted). `--vignette` (linear-light corner
 falloff, corners at `1 - v`) and `--distortion` (faint barrel, lines bow outward)
-are post optics applied before tonemapping. A gentle macro recipe:
-
-```
-rustracer --render --scene scenes/702531654.toml --preset final --width 1600 --height 1067   --optics gentle --frames 1 --output still.png        # standard product still
-rustracer --render --scene scenes/702531654.toml --preset final --width 1600 --height 1067   --optics strong --frames 1 --output macro.png        # macro close-up
-```
-
-`--optics gentle` = aperture 0.03, vignette 0.25, distortion 0.02 (standard still);
-`--optics strong` = aperture 0.06, vignette 0.40, distortion 0.05 (macro);
-`--optics off` = pinhole, no falloff, no warp. Explicit `--aperture` / `--vignette` /
-`--distortion` flags override the recipe. All of them are forwarded by `spin_stills.py`
-to every still of a spin series. Defaults are off, so existing scenes render unchanged
-unless you ask for optics. Note: add `--frames 1` for a single still — without it the
-scene's `[animation.orbit]` renders the camera turntable into a directory.
-
-### Lifestyle staging (hand-held photo look)
-
-`report_to_toml.py --lifestyle` emits the same stone staged like a phone photo
-(per-stone scenes are gitignored, so regenerate rather than commit them):
-
-```
-py report_to_toml.py examples/702531654.pdf --lifestyle -o scenes/702531654_lifestyle.toml
-rustracer --render --scene scenes/702531654_lifestyle.toml --preset lifestyle --frames 1 --width 960 --height 600 --output lifestyle.png
-```
-
-The flag swaps the white sweep for a dark gradient backdrop, the floor for a dark
-matte disk (at the default camera pitch the frame is all floor, so the floor
-material sets the mood), drops the grey chart card, and adds two warm skin-tone
-"bounce card" area lights: one upper-left for a soft warm pool on the floor, one
-low front-right just outside the frame so its reflection lands in the pavilion —
-the skin reflection of a hand-held shot. `--optics strong` adds the shallow depth
-of field. The product look (white sweep, metallic disk) stays the default.
+are post effects applied before tonemapping — e.g. `--vignette 0.25 --distortion 0.02`
+for a gentle product-still look, or `--aperture 0.06` for a macro close-up. All are
+also config keys (`vignette`, `distortion`, `aperture`, `focus_dist`) and are forwarded
+by `spin_stills.py` to every still of a spin series. Defaults are zero, so scenes
+render unchanged unless you ask for them. Note: add `--frames 1` for a single still —
+without it the scene's `[animation.orbit]` renders the camera turntable into a directory.
 
 ## Controls
 

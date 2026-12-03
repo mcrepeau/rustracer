@@ -227,7 +227,7 @@ fn print_help() {
     println!("RENDER OPTIONS:");
     println!("  --scene <path.toml>  Scene file to render (default: scenes/scene.toml, or renderer.toml `scene`)");
     println!("  --config <path.toml> Settings file (default: ./renderer.toml when present)");
-    println!("  --preset <name>      Named settings file presets/<name>.toml: preview, final, reference, lifestyle");
+    println!("  --preset <name>      Named settings file presets/<name>.toml: preview, final, reference");
     println!("  --samples <n>        Samples per pixel (default: scene maximum; with --adaptive, the hard SPP cap)");
     println!("  --width  <n>         Output width  in pixels (default: {WIDTH})");
     println!("  --height <n>         Output height in pixels (default: {HEIGHT})");
@@ -235,7 +235,6 @@ fn print_help() {
     println!("  --output <path>      Output PNG path (default: auto-generated)");
     println!("  --tonemapper <name>  agx or aces             (default: agx)");
     println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
-    println!("  --optics <name>      Lens-look recipe: off / gentle / strong (same as config key `optics`)");
     println!("  --frames <n>         Render only the first N frames of a scene animation; 1 = single still (default: all)");
     println!("  --spin <deg>         Override every [[gems]] spin; render one crisp still per angle");
     #[cfg(feature = "denoise")]
@@ -244,9 +243,9 @@ fn print_help() {
     println!("SETTINGS PRECEDENCE:  built-in defaults  <  renderer.toml (or --config PATH)  <  --preset NAME");
     println!("                      <  explicit flags on the command line.");
     println!("So put your usual look in renderer.toml once, then render a series with just:");
-    println!("  rustracer --render --scene scenes/702531654.toml --preset lifestyle --output out.png");
+    println!("  rustracer --render --scene scenes/702531654.toml --preset final --output out.png");
     println!("Example renderer.toml:  samples = 64, denoise = 1.0, exposure = 1.15,");
-    println!("                        optics = \"strong\", firefly_clamp = 8.0, vignette = 0.25  (all keys optional)");
+    println!("                        firefly_clamp = 8.0, vignette = 0.25  (all keys optional)");
     println!();
     println!("ADVANCED FLAGS (still accepted on the CLI; prefer the matching renderer.toml key):");
     println!("  --firefly <f> / --firefly-floor <f>     firefly_clamp / firefly_floor");
@@ -266,19 +265,6 @@ pub(crate) fn set_denoise(_r: &mut RenderArgs, _strength: f32) {
     eprintln!("note: preset wants OIDN denoising but this binary lacks the 'denoise' feature; rendering raw (rebuild: cargo build --release --features denoise)");
 }
 
-/// One-word lens-look recipes for --optics; explicit --aperture/--vignette/
-/// --distortion flags later on the command line override these (pre-scan).
-/// The same recipes are available to config files as `optics = "strong"`.
-pub(crate) fn apply_optics_preset(r: &mut RenderArgs, name: &str) -> Result<(), String> {
-    match name {
-        "off"     => { r.aperture = Some(0.0); r.vignette = 0.0; r.distortion = 0.0; }
-        "gentle"  => { r.aperture = Some(0.03); r.vignette = 0.25; r.distortion = 0.02; }
-        "strong"  => { r.aperture = Some(0.06); r.vignette = 0.40; r.distortion = 0.05; }
-        other => return Err(format!("Unknown optics '{other}': use off, gentle or strong")),
-    }
-    Ok(())
-}
-
 fn parse_render_args() -> Result<RenderArgs, String> {
     let mut r  = RenderArgs::default();
     let argv: Vec<String> = std::env::args().skip(2).collect(); // skip binary + "--render"
@@ -296,10 +282,6 @@ fn parse_render_args() -> Result<RenderArgs, String> {
         cfg.apply_to(&mut r)?;
         println!("Config: {path}  (preset {name})");
     }
-    if let Some(pos) = argv.iter().position(|a| a == "--optics") {
-        let name = argv.get(pos + 1).ok_or("--optics requires a value (off|gentle|strong)")?;
-        apply_optics_preset(&mut r, name)?;
-    }
     let mut it = argv.into_iter().peekable();
     while let Some(flag) = it.next() {
         macro_rules! val {
@@ -308,7 +290,6 @@ fn parse_render_args() -> Result<RenderArgs, String> {
         match flag.as_str() {
             "--config"    => { val!(); } // applied by the pre-scan above
             "--preset"    => { val!(); } // applied by the pre-scan above (presets/NAME.toml)
-            "--optics"    => { val!(); } // applied by the pre-scan above
             "--scene"      => r.scene    = val!(),
             "--samples"    => r.samples  = Some(val!().parse::<u32>().map_err(|e| format!("--samples: {e}"))?),
             "--width"      => r.width    = val!().parse::<u32>().map_err(|e| format!("--width: {e}"))?,

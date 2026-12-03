@@ -33,7 +33,7 @@ def main():
     ap.add_argument("-o", "--output", default=None,
                     help="output directory (default: renders/<scene>_spin/ at the repo root)")
     ap.add_argument("--preset", default="final",
-                    help="render preset = presets/<name>.toml: preview, final, reference, lifestyle (default: final)")
+                    help="render preset = presets/<name>.toml: preview, final, reference (default: final)")
     ap.add_argument("--config", default=None,
                     help="renderer settings file forwarded to every still (CLI flags below still override it)")
     ap.add_argument("--width", type=int, default=1080,
@@ -57,8 +57,6 @@ def main():
                     help="lens vignetting for every still (0 = off; ~0.2-0.35 gentle)")
     ap.add_argument("--distortion", type=float, default=None,
                     help="barrel distortion coefficient for every still (0 = off; ~0.02-0.05)")
-    ap.add_argument("--optics", default=None, choices=["off", "gentle", "strong"],
-                    help="lens-look recipe for every still (explicit flags override)")
     ap.add_argument("--dry-run", action="store_true", help="print the commands without running")
     args = ap.parse_args()
 
@@ -97,8 +95,6 @@ def main():
             cmd += ["--vignette", str(args.vignette)]
         if args.distortion is not None:
             cmd += ["--distortion", str(args.distortion)]
-        if args.optics is not None:
-            cmd += ["--optics", args.optics]
         cmds.append(cmd)
 
     if args.dry_run:

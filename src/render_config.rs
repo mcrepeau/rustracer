@@ -16,7 +16,6 @@
 //! samples    = 64
 //! denoise    = 1.0          # needs --features denoise
 //! exposure   = 1.15
-//! optics     = "strong"     # off | gentle | strong
 //! firefly_clamp = 8.0
 //! vignette   = 0.25
 //! ```
@@ -25,7 +24,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 use crate::output::ToneMapper;
-use crate::{apply_optics_preset, RenderArgs};
+use crate::RenderArgs;
 #[cfg(feature = "denoise")]
 use crate::set_denoise;
 
@@ -49,7 +48,6 @@ pub struct RenderConfig {
     pub focus_dist:      Option<f32>,
     pub vignette:        Option<f32>,
     pub distortion:      Option<f32>,
-    pub optics:          Option<String>,
     pub frames:          Option<u32>,
     pub spin:            Option<f32>,
     pub spectral_bundles: Option<u32>,
@@ -86,8 +84,8 @@ pub fn load_preset(name: &str) -> Result<(RenderConfig, String), String> {
 }
 
 impl RenderConfig {
-    /// Overlay every set key onto `r`. String enums (tonemapper / optics)
-    /// parse exactly like their CLI flags.
+    /// Overlay every set key onto `r`. String enums (tonemapper) parse
+    /// exactly like their CLI flags.
     pub fn apply_to(&self, r: &mut RenderArgs) -> Result<(), String> {
         if let Some(v) = &self.scene           { r.scene = v.clone(); }
         if let Some(v) = self.samples          { r.samples = Some(v); }
@@ -115,9 +113,6 @@ impl RenderConfig {
                 "aces" => ToneMapper::Aces,
                 other  => return Err(format!("config tonemapper '{other}': use agx or aces")),
             };
-        }
-        if let Some(s) = &self.optics {
-            apply_optics_preset(r, s)?;
         }
         #[cfg(feature = "denoise")]
         if let Some(v) = self.denoise {
@@ -167,7 +162,6 @@ mod tests {
             focus_dist = 5.0
             vignette = 0.3
             distortion = 0.02
-            optics = "strong"
             frames = 1
             spin = 30.0
         "#;
@@ -187,13 +181,8 @@ mod tests {
         assert!(r.no_photon_map);
         assert!((r.firefly.clamp - 12.0).abs() < 1e-6);
         assert!((r.firefly.abs_floor - 3.0).abs() < 1e-6);
-        // explicit keys win over the `optics` recipe applied just above? No:
-        // optics is applied in field order — aperture/focus_dist/vignette/
-        // distortion set before `optics` get overridden by the recipe, matching
-        // the CLI rule "explicit flags override the recipe" only when they come
-        // later. Here the recipe wins, so aperture = strong's 0.06:
-        assert!((r.aperture.unwrap() - 0.06).abs() < 1e-6);
-        assert!((r.vignette - 0.40).abs() < 1e-6);
+        assert!((r.aperture.unwrap() - 0.04).abs() < 1e-6);
+        assert!((r.vignette - 0.3).abs() < 1e-6);
         assert_eq!(r.frames, Some(1));
         assert!((r.spin.unwrap() - 30.0).abs() < 1e-6);
     }
@@ -202,8 +191,6 @@ mod tests {
     fn invalid_enum_values_error() {
         let mut r = RenderArgs::default();
         let cfg: RenderConfig = toml::from_str("tonemapper = \"filmic\"").unwrap();
-        assert!(cfg.apply_to(&mut r).is_err());
-        let cfg: RenderConfig = toml::from_str("optics = \"mega\"").unwrap();
         assert!(cfg.apply_to(&mut r).is_err());
     }
 
@@ -227,7 +214,7 @@ mod tests {
     #[test]
     fn shipped_presets_parse() {
         // cargo test runs with CWD = crate root, so presets/*.toml resolve
-        for name in ["preview", "final", "reference", "lifestyle"] {
+        for name in ["preview", "final", "reference"] {
             let (cfg, path) = load_preset(name).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(path.ends_with(&format!("presets/{name}.toml")));
             let mut r = RenderArgs::default();
@@ -239,8 +226,6 @@ mod tests {
         let (ref_cfg, _) = load_preset("reference").unwrap();
         assert_eq!(ref_cfg.adaptive, Some(true));
         assert!(ref_cfg.samples.unwrap_or(0) > 0);
-        let (life, _) = load_preset("lifestyle").unwrap();
-        assert_eq!(life.optics.as_deref(), Some("strong"));
     }
 
     #[test]
@@ -251,9 +236,9 @@ mod tests {
         let base: RenderConfig = toml::from_str("exposure = 1.1\nsamples = 32\n").unwrap();
         base.apply_to(&mut r).unwrap();
         assert!((r.exposure - 1.1).abs() < 1e-6);
-        let (preset, _) = load_preset("lifestyle").unwrap();
+        let preset: RenderConfig = toml::from_str("exposure = 1.2").unwrap();
         preset.apply_to(&mut r).unwrap();
-        assert!((r.exposure - 1.15).abs() < 1e-6);   // preset overrode base config
+        assert!((r.exposure - 1.2).abs() < 1e-6);    // preset overrode base config
         r.samples = Some(8);                          // explicit CLI flag
         assert_eq!(r.samples, Some(8));
     }
