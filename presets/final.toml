@@ -11,6 +11,6 @@
 # without the feature this key is ignored and the render is raw.
 samples = 128
 spectral_bundles = 4
-denoise = 1.0
+denoise = 0.8
 firefly_clamp = 0
 tonemapper = "aces"   # deeper blacks + brighter glints than AgX for gem stills

@@ -4,7 +4,7 @@ rustracer scene TOML with a [[gems]] block.
 
 Usage:
     py report_to_toml.py REPORT.pdf [-o out.toml] [--material PRESET] [--cut CUT]
-                                [--gap-mm 0.0] [--no-chart] [--lights] [--lifestyle] [--no-caustics] [--no-animation]
+                                [--gap-mm 0.0] [--no-chart] [--lights] [--no-caustics] [--no-animation]
 
     py report_to_toml.py LG625469749.pdf            # writes scenes/LG625469749.toml
 
@@ -245,16 +245,11 @@ def render_toml(f, args):
     bg_lines = ['type = "env_map"', 'path = "%s"' % args.env,
                 'rotate_y = 270.0  # yaw the env map so its key light sits overhead: compact shadow + caustic under the culet']
     if not args.bg_env:
-        if args.lifestyle:
-            bg_lines.append('visible = { type = "gradient", top = [0.045, 0.052, 0.075], bottom = [0.006, 0.007, 0.012] }  # dark sweep; env map still lights')
-        elif args.grey:
+        if args.grey:
             bg_lines.append('visible = { type = "gradient", top = [0.32, 0.32, 0.32], bottom = [0.22, 0.22, 0.22] }  # mid-grey seamless sweep; env map still lights')
         else:
             bg_lines.append('visible = { type = "gradient", top = [1.0, 1.0, 1.0], bottom = [0.8, 0.8, 0.8] }  # white seamless sweep; env map still lights')
     staging = "lightbox studio HDR env map lights the scene; pbr disk floor (Blue Nile style)"
-    if args.lifestyle:
-        staging = ("dark hand-held-photo staging: dark sweep + dark matte floor + two warm skin-tone "
-                   "bounce cards; render with --optics strong --exposure 1.15")
     lights_block = None
     if args.lights:
         s, d = size, dist
@@ -307,27 +302,6 @@ def render_toml(f, args):
                              (0.0, cy + 3.2 * d, -3.2 * s), (0.0, -1.0, 0.0), 4.0 * s, 1.2 * s, (2.0, 2.0, 2.0))
         lights_block = _lb[:-1]  # drop trailing ""
 
-    if args.lifestyle:
-        # Two warm skin-tone bounce cards (verified on LG702531654): one upper-left for a
-        # soft warm pool on the floor, one low front-right just outside the frame so its
-        # reflection lands in the pavilion facets. Coordinates scale with the stone size.
-        s = size
-        warm = [
-            "[[lights]]   # warm bounce card upper-left (skin tone): soft warm pool on the floor",
-            "corner = [%.5g, %.5g, %.5g]" % (-0.2 * s, cy + 2.9325, -1.2 * s),
-            "u      = [%.5g, %.5g, %.5g]" % (-3.0 * s, 0.0, 0.0),
-            "v      = [%.5g, %.5g, %.5g]" % (0.0, -2.8 * s, -1.4 * s),
-            "color  = [4.0, 2.4, 1.3]",
-            "",
-            "[[lights]]   # warm bounce card low front-right, just outside the frame; reflection lands in the pavilion",
-            "corner = [%.5g, %.5g, %.5g]" % (2.4 * s, cy - 0.6675, -3.2 * s),
-            "u      = [%.5g, %.5g, %.5g]" % (2.0 * s, 0.2 * s, 0.6 * s),
-            "v      = [%.5g, %.5g, %.5g]" % (0.0, 1.6 * s, 0.8 * s),
-            "color  = [5.0, 3.0, 1.6]",
-            "",
-        ]
-        lights_block = (lights_block or []) + warm[:-1]  # drop trailing ""
-
     def esc(t):
         return t.replace("\\", "\\\\").replace('"', '\\"')
 
@@ -353,8 +327,6 @@ def render_toml(f, args):
     lines.append("# Lighting: %s only" % args.env + (" plus [[lights]] softbox quads (--lights)" if args.lights else "") + ";")
     lines.append("# caustics on. Interactive view:  cargo run --release -- --scene scenes/" + os.path.basename(args.output))
     lines.append("# Render still:     --render --preset final --width 480 --height 300 --output out.png")
-    if args.lifestyle:
-        lines.append("# Lifestyle still:  --render --preset final --optics strong --exposure 1.15 --frames 1 --width 960 --height 600 --output lifestyle.png")
     lines.append("# Render turntable: --render --preset final --width 1280 --height 720 --output frames")
     lines.append("#                   (the [animation.orbit] block at the bottom frames the stone automatically)")
     lines.append("# Gem-spin still series:  py spin_stills.py <this file>   (one crisp still per --spin <deg>, no blur)")
@@ -376,17 +348,12 @@ def render_toml(f, args):
     lines.append('shape    = { type = "disk", center = [0, 0, 0], normal = [0, 1, 0], radius = 30 }')
     # Floor disk: mid-grey under the chart card, near-white without it so the stone's
     # shadow reads against a seamless white sweep.
-    if args.lifestyle:
-        # dark matte surface: at the default camera pitch the frame is all floor,
-        # so the floor material sets the mood of the shot
-        floor_albedo, floor_rough = '[0.025, 0.027, 0.035]', 0.85
+    if args.grey:
+        floor_albedo = '[0.17, 0.16, 0.155]'
+        floor_rough = 0.6
     else:
-        if args.grey:
-            floor_albedo = '[0.17, 0.16, 0.155]'
-            floor_rough = 0.6
-        else:
-            floor_albedo = '[0.9, 0.9, 0.9]' if not args.chart else '[0.5, 0.48, 0.46]'
-            floor_rough = 0.5
+        floor_albedo = '[0.9, 0.9, 0.9]' if not args.chart else '[0.5, 0.48, 0.46]'
+        floor_rough = 0.5
     lines.append('material = { type = "pbr", albedo = %s, roughness = %.6g, metallic = 0.0 }' % (floor_albedo, floor_rough))
     lines.append("")
     if args.chart:
@@ -474,7 +441,7 @@ def main():
     ap.add_argument("--rest-on", choices=["culet", "table", "pavilion", "girdle"], default="culet",
                     help="resting pose emitted as rest_on (default culet: tip in contact)")
     ap.add_argument("--grey", action="store_true",
-                    help="mid-grey seamless sweep + mid-grey floor: the stone reads against a neutral grey, not white (between default white and --lifestyle dark)")
+                    help="mid-grey seamless sweep + mid-grey floor: the stone reads against a neutral grey, not white")
     ap.add_argument("--no-chart", dest="chart", action="store_false",
                     help="no grey chart card under the stone (default: card on, stone resting centered on it)")
     ap.add_argument("--lights", action="store_true",
@@ -488,15 +455,10 @@ def main():
                     help="env map path relative to scenes/ (default: assets/studio_small_09_8k.hdr, 8k lightbox; .hdr or .exr)")
     ap.add_argument("--bg-env", action="store_true",
                     help="keep the env map visible as the background (default: white seamless solid backdrop, env map lights only)")
-    ap.add_argument("--lifestyle", action="store_true",
-                    help="dark hand-held-photo staging: dark gradient backdrop, dark matte floor (implies --no-chart), "
-                         "two warm skin-tone bounce cards; pair with --optics strong --exposure 1.15")
     ap.add_argument("--no-caustics", action="store_true")
     ap.add_argument("--no-animation", action="store_true",
                     help="do not emit the [animation] / [animation.orbit] turntable block")
     args = ap.parse_args()
-    if args.lifestyle:
-        args.chart = False  # the phone-photo look has no grey chart card under the stone
 
     if not os.path.exists(args.pdf):
         raise SystemExit("error: %s not found" % args.pdf)

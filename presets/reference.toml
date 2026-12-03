@@ -5,3 +5,4 @@ adaptive = true
 min_samples = 128
 convergence_pct = 99.0
 samples = 4096
+spectral_bundles = 4
