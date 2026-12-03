@@ -137,7 +137,10 @@ are post effects applied before tonemapping — e.g. `--vignette 0.25 --distorti
 for a gentle product-still look, or `--aperture 0.06` for a macro close-up. All are
 also config keys (`vignette`, `distortion`, `aperture`, `focus_dist`) and are forwarded
 by `spin_stills.py` to every still of a spin series. Defaults are zero, so scenes
-render unchanged unless you ask for them. Note: add `--frames 1` for a single still —
+render unchanged unless you ask for them. For a light bokeh (whole gem sharp,
+backdrop blurred) you can also let the scene generator pick the aperture from the
+report's stone dimensions: `py report_to_toml.py <report.pdf> --bokeh 1` writes an
+`aperture` into `[camera]` sized so the stone's own depth stays inside the DOF. Note: add `--frames 1` for a single still —
 without it the scene's `[animation.orbit]` renders the camera turntable into a directory.
 
 ## Controls
