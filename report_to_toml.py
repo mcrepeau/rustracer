@@ -247,6 +247,8 @@ def render_toml(f, args):
     if not args.bg_env:
         if args.lifestyle:
             bg_lines.append('visible = { type = "gradient", top = [0.045, 0.052, 0.075], bottom = [0.006, 0.007, 0.012] }  # dark sweep; env map still lights')
+        elif args.grey:
+            bg_lines.append('visible = { type = "gradient", top = [0.32, 0.32, 0.32], bottom = [0.22, 0.22, 0.22] }  # mid-grey seamless sweep; env map still lights')
         else:
             bg_lines.append('visible = { type = "gradient", top = [1.0, 1.0, 1.0], bottom = [0.8, 0.8, 0.8] }  # white seamless sweep; env map still lights')
     staging = "lightbox studio HDR env map lights the scene; pbr disk floor (Blue Nile style)"
@@ -379,8 +381,12 @@ def render_toml(f, args):
         # so the floor material sets the mood of the shot
         floor_albedo, floor_rough = '[0.025, 0.027, 0.035]', 0.85
     else:
-        floor_albedo = '[0.9, 0.9, 0.9]' if not args.chart else '[0.5, 0.48, 0.46]'
-        floor_rough = 0.5
+        if args.grey:
+            floor_albedo = '[0.17, 0.16, 0.155]'
+            floor_rough = 0.6
+        else:
+            floor_albedo = '[0.9, 0.9, 0.9]' if not args.chart else '[0.5, 0.48, 0.46]'
+            floor_rough = 0.5
     lines.append('material = { type = "pbr", albedo = %s, roughness = %.6g, metallic = 0.0 }' % (floor_albedo, floor_rough))
     lines.append("")
     if args.chart:
@@ -467,6 +473,8 @@ def main():
     ap.add_argument("--gap-mm", type=float, default=0.0, help="air gap under the stone, mm (default 0.0: contact, real shadow)")
     ap.add_argument("--rest-on", choices=["culet", "table", "pavilion", "girdle"], default="culet",
                     help="resting pose emitted as rest_on (default culet: tip in contact)")
+    ap.add_argument("--grey", action="store_true",
+                    help="mid-grey seamless sweep + mid-grey floor: the stone reads against a neutral grey, not white (between default white and --lifestyle dark)")
     ap.add_argument("--no-chart", dest="chart", action="store_false",
                     help="no grey chart card under the stone (default: card on, stone resting centered on it)")
     ap.add_argument("--lights", action="store_true",
