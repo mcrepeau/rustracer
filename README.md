@@ -6,12 +6,12 @@ A physically-based path tracer built in Rust. It simulates how light actually be
 
 ## Example output
 
-![Round brilliant diamond rendered from its IGI grading report](examples/render_lg702531654_round_brilliant_2000spp.png)
+![Round brilliant diamond video rendered from its IGI grading report](examples/render_lg702531654.mp4)
 
-`examples/702531654.pdf` (IGI cert) -> `py report_to_toml.py examples/702531654.pdf -o examples/702531654.toml`
--> `target/release/rustracer.exe --render --scene examples/702531654.toml --preset final --width 1280 --height 720 --output out.png`
+This video was assembled using ffmpeg from 192 rendered stills of a gem rotated for each render.
 
-The report PDF, the generated scene TOML and the 1502 spp + OIDN + AgX render all live in `examples/`.
+`examples/702531654.pdf` (IGI cert) -> `py report_to_toml.py examples/702531654.pdf --no-chart --rest-on pavilion`
+-> `py spin_stills.py scenes/702531654.toml -n 192 --preset final` -> `ffmpeg -r 24 -i "renders/702531654_spin/gem_%04d.png" -c:v libx264 -pix_fmt yuv420p examples/render_lg702531654.mp4`
 
 ## Build & Run
 

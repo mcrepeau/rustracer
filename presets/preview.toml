@@ -1,7 +1,10 @@
 # Preset "preview": quick interactive-quality still.
-# Measured on the gem scene (640x400): 16 spp + OIDN 0.6 is the compute-per-quality
-# sweet spot for iteration (~0.4 s); use final for shipping, reference for ground truth.
+# Measured on the gem scene (640x400): 16 spp x 2 spectral bundles + OIDN 0.6
+# keeps the same per-wavelength sample count as the old 32 spp at lower cost
+# (shared camera/entry segments) and fewer fireflies in the fringes; ~0.4 s.
+# Use final for shipping, reference for ground truth.
 # `denoise` needs the denoise feature (cargo build --release --features denoise);
 # without the feature this key is ignored and the render is raw.
 samples = 16
+spectral_bundles = 2
 denoise = 0.6

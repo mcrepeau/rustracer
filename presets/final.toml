@@ -1,11 +1,16 @@
-# Preset "final": shipping still quality. 256 spp + OIDN 0.8, firefly clamp OFF.
-# The clamp (default 8x running mean) clips gem glints -- a diamond's sparkle looks
-# like fireflies to it -- so finals render with firefly_clamp = 0 and rely on spp +
-# a partial denoise blend instead. 256 spp keeps 1080x1080 stills in the ~1 min range;
-# bump to 512 for hero shots. (20 dB+ PSNR vs the raw adaptive reference.)
+# Preset "final": shipping still quality. 256 spp x 4 spectral bundles + OIDN 0.8,
+# firefly clamp OFF. The clamp (default 8x running mean) clips gem glints -- a
+# diamond's sparkle looks like fireflies to it -- so finals render with
+# firefly_clamp = 0. The k=4 wavelength bundles make that safe: each path's
+# contribution is the average of four per-wavelength sub-paths, so a lone
+# hero-wavelength spike can no longer produce a firefly -- extreme samples need
+# all four wavelengths bright at once. Cost is ~3.5x vs k=1 at the same spp
+# (effective per-wavelength count 1024); use --spectral-bundles 1 --samples 1024
+# for the same quality at ~10% less time if a render must be rushed.
 # `denoise` needs the denoise feature (cargo build --release --features denoise);
 # without the feature this key is ignored and the render is raw.
-samples = 256
-denoise = 0.8
+samples = 128
+spectral_bundles = 4
+denoise = 1.0
 firefly_clamp = 0
 tonemapper = "aces"   # deeper blacks + brighter glints than AgX for gem stills

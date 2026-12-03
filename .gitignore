@@ -5,8 +5,6 @@
 frames/
 renders/
 scenes/*_spin/
-*.exr
-*.mp4
 
 # macOS
 .DS_Store
