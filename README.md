@@ -10,7 +10,7 @@ A physically-based path tracer built in Rust. It simulates how light actually be
 
 This video was assembled using ffmpeg from 192 rendered stills of a gem rotated for each render.
 
-`examples/702531654.pdf` (IGI cert) -> `py report_to_toml.py examples/702531654.pdf --no-chart --rest-on pavilion`
+`examples/702531654.pdf` (IGI cert) -> `py report_to_toml.py examples/702531654.pdf --no-chart --rest-on pavilion --grey --bokeh 1`
 -> `py spin_stills.py scenes/702531654.toml -n 192 --preset final` -> `ffmpeg -r 24 -i "renders/702531654_spin/gem_%04d.png" -c:v libx264 -pix_fmt yuv420p examples/render_lg702531654.mp4`
 
 ## Build & Run
@@ -39,6 +39,8 @@ usual look in `renderer.toml` once, then render a series with almost no flags:
 # renderer.toml — every key optional; unknown keys are ignored (e.g. `denoise` without the feature)
 samples = 64
 denoise = 1.0            # needs --features denoise
+spectral_bundles = 4     # k wavelengths per dispersive path (1-8; 1 = classic hero wavelength)
+seed = 0                 # RNG stream offset for independent renders (0 = default stream)
 exposure = 1.15
 firefly_clamp = 8.0
 firefly_floor = 5.0
@@ -68,8 +70,8 @@ rustracer --render --scene scenes/702531654.toml --preset final --output out.png
 
 | `--preset` | File | What it is |
 |---|---|---|
-| `preview` | `presets/preview.toml` | 16 spp + OIDN 0.6 — fast iteration (~0.4 s at 640x400) |
-| `final` | `presets/final.toml` | 256 spp + OIDN 0.8 + `firefly_clamp = 0` + ACES — shipping stills (glints survive; use 512 spp for hero shots) |
+| `preview` | `presets/preview.toml` | 16 spp x 2 spectral bundles + OIDN 0.6 — fast iteration (~0.4 s at 640x400) |
+| `final` | `presets/final.toml` | 256 spp x 4 spectral bundles + OIDN 1.0 + `firefly_clamp = 0` + ACES — shipping stills (glints survive; use 512 spp for hero shots) |
 | `reference` | `presets/reference.toml` | adaptive, 99% convergence, min 128 spp, cap 4096 spp, raw — ground truth for A/B |
 
 Add your own by dropping a file in `presets/` (or anywhere, via `--config PATH`).
@@ -93,13 +95,16 @@ the scene content, the other the camera and the compute, so they never mix.
 --frames <n>         render only the first N frames of a scene animation; 1 = single still (default: all)
 --spin <deg>         override every [[gems]] spin; render one crisp still per angle
 --denoise [strength] run OIDN after render; optional blend in [0.0, 1.0] (default: 1.0; requires the denoise feature)
+--spectral-bundles <k> k-wavelength spectral bundles per dispersive path, 1-8 (default: 1 = classic hero wavelength; the first dispersive refraction splits into k per-wavelength sub-paths)
+--seed <n>           RNG stream offset for independent renders (default: 0)
 ```
 
 Advanced flags, still accepted on the CLI but meant for `renderer.toml` (config keys in
 parentheses): `--firefly` / `--firefly-floor` (`firefly_clamp` / `firefly_floor`),
 `--aperture` / `--focus-dist` / `--vignette` / `--distortion` (`aperture` / `focus_dist` /
 `vignette` / `distortion`), `--convergence` / `--min-samples` (`convergence_pct` /
-`min_samples`), `--no-photon-map` (`no_photon_map = true`).
+`min_samples`), `--no-photon-map` (`no_photon_map = true`), `--spectral-bundles`
+(`spectral_bundles`), `--seed` (`seed`).
 
 Recommended workflow: render once with `--preset reference`, iterate with `--preset preview`, ship with
 `--preset final`, and check the result with `render_qa.py` (see Tools below).
@@ -158,6 +163,7 @@ without it the scene's `[animation.orbit]` renders the camera turntable into a d
 | T | Toggle tonemapper (AgX / ACES) |
 | V | Toggle adaptive sampling |
 | M | Toggle photon map (caustics on/off) |
+| B | Cycle spectral bundles 1 / 2 / 4 / 8 (wavelengths per dispersive path) |
 | L | Print current camera position to terminal (TOML format) |
 | P | Save PNG |
 | Enter | Pause / resume rendering |
@@ -186,10 +192,10 @@ without it the scene's `[animation.orbit]` renders the camera turntable into a d
 
 - **`report_to_toml.py`** — turns an IGI/GIA grading-report PDF into a renderable `scenes/<report>.toml`
   (stdlib only; see "From a grading-report PDF" below):
-  `py report_to_toml.py 625469899.pdf [--env assets/studio_kontrast_04_8k.hdr] [--material X] [--cut Y] [--gap-mm 0.0] [--no-chart] [--lights] [--no-caustics] [--no-animation]`
+  `py report_to_toml.py 625469899.pdf [--env assets/studio_kontrast_04_8k.hdr] [--material X] [--cut Y] [--gap-mm 0.0] [--no-chart] [--lights] [--grey] [--bokeh S] [--no-caustics] [--no-animation]`
 - **`spin_stills.py`** — renders a gem-rotation still series (one crisp still per `--spin <deg>`,
   no motion blur, camera fixed):
-  `py spin_stills.py scenes/625469899.toml [-n 96] [-o out/] [--preset final --width 1280 --height 720] [--tonemapper agx|aces] [--exposure f] [--dry-run]`
+  `py spin_stills.py scenes/625469899.toml [-n 96] [-o out/] [--preset final --width 1280 --height 720] [--tonemapper agx|aces] [--exposure f] [--spectral-bundles K] [--firefly f] [--dry-run]`
 
 ## Features
 
