@@ -49,6 +49,8 @@ def main():
                     help="exposure multiplier for every still (default: 1.0)")
     ap.add_argument("--firefly", type=float, default=None,
                     help="firefly clamp multiplier for every still (default: 8.0; 0 = off)")
+    ap.add_argument("--spectral-bundles", type=int, default=None, metavar="K",
+                    help="k-wavelength spectral bundles for every still (1-8; default: preset value, 1)")
     ap.add_argument("--aperture", type=float, default=None,
                     help="override camera aperture for every still (macro DOF ~ 0.02-0.06)")
     ap.add_argument("--focus-dist", type=float, default=None,
@@ -87,6 +89,8 @@ def main():
             cmd += ["--exposure", str(args.exposure)]
         if args.firefly is not None:
             cmd += ["--firefly", str(args.firefly)]
+        if args.spectral_bundles is not None:
+            cmd += ["--spectral-bundles", str(args.spectral_bundles)]
         if args.aperture is not None:
             cmd += ["--aperture", str(args.aperture)]
         if args.focus_dist is not None:
