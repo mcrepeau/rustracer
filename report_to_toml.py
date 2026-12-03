@@ -238,18 +238,11 @@ def render_toml(f, args):
     la = (0.0, cy - (pav_mm - crown_mm) * scale / 6.0, 0.0)  # gem dead-centre in frame
     lf = (la[0] + 2.5840, la[1] + 2.1961, la[2] - 4.5380)   # look_from = la + fixed offset
     focus = math.dist(lf, la)                      # focus_dist = |look_from - look_at|
-    # Auto bokeh: focus is already ON the stone, so choose the aperture that keeps
-    # the WHOLE stone inside the depth of field while the backdrop blurs. Thin-lens
-    # blur circle at the gem's far face: c = (aperture/2) * depth / focus. Requiring
-    # c <= 0.5% of the stone length at --bokeh 1 gives aperture = 0.01 * focus /
-    # depth_units, clamped. depth_units comes from the report measurements (or the
-    # depth %% when only carat weight is available), so the value adapts to the
-    # stone's size automatically.
+    # No auto-bokeh: a real lens cannot keep the gem's refracted interior sharp
+    # while blurring the backdrop (the interior is a virtual image far behind the
+    # focal plane), so generated scenes ship pinhole (aperture = 0). Use a tiny
+    # --aperture manually only if a whisper of DOF is wanted.
     aperture = 0.0
-    if args.bokeh > 0.0:
-        d_mm_eff = d_mm if d_mm else l_mm * (f["depth_pct"] or 62.0) / 100.0
-        depth_units = d_mm_eff * scale
-        aperture = min(0.01 * args.bokeh * focus / max(depth_units, 1e-6), 0.12)
 
     # Staging: stone rests centered on the grey chart card (unless --no-chart) on a
     # pbr disk floor (radius 30), lit by the 8k lightbox HDR env map alone (--env to change);
@@ -349,10 +342,7 @@ def render_toml(f, args):
     lines.append("look_from  = [%.4f, %.4f, %.4f]" % lf)
     lines.append("look_at    = [%.4f, %.4f, %.4f]" % la)
     lines.append("vfov       = 20.0")
-    if aperture > 0.0:
-        lines.append("aperture   = %.4f   # auto bokeh --bokeh %.3g: stone fully in focus, backdrop blurred" % (aperture, args.bokeh))
-    else:
-        lines.append("aperture   = 0.000")
+    lines.append("aperture   = 0.000")
     lines.append("focus_dist = %.5g" % focus)
     lines.append("move_speed = %.5g" % (focus / 28.0))
     lines.append("")
@@ -455,8 +445,6 @@ def main():
     ap.add_argument("--gap-mm", type=float, default=0.0, help="air gap under the stone, mm (default 0.0: contact, real shadow)")
     ap.add_argument("--rest-on", choices=["culet", "table", "pavilion", "girdle"], default="culet",
                     help="resting pose emitted as rest_on (default culet: tip in contact)")
-    ap.add_argument("--bokeh", type=float, default=0.0, metavar="S",
-                    help="auto light bokeh: set [camera] aperture from the report's stone depth so the whole gem stays sharp and the backdrop blurs (0 = off, 1 = light, scales with S; --aperture on the CLI still overrides)")
     ap.add_argument("--grey", action="store_true",
                     help="mid-grey seamless sweep + mid-grey floor: the stone reads against a neutral grey, not white")
     ap.add_argument("--no-chart", dest="chart", action="store_false",

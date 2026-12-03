@@ -10,7 +10,7 @@ A physically-based path tracer built in Rust. It simulates how light actually be
 
 This video was assembled using ffmpeg from 192 rendered stills of a gem rotated for each render.
 
-`examples/702531654.pdf` (IGI cert) -> `py report_to_toml.py examples/702531654.pdf --no-chart --rest-on pavilion --grey --bokeh 1`
+`examples/702531654.pdf` (IGI cert) -> `py report_to_toml.py examples/702531654.pdf --no-chart --rest-on pavilion --grey`
 -> `py spin_stills.py scenes/702531654.toml -n 192 --preset final` -> `ffmpeg -r 24 -i "renders/702531654_spin/gem_%04d.png" -c:v libx264 -pix_fmt yuv420p examples/render_lg702531654.mp4`
 
 ## Build & Run
@@ -141,11 +141,12 @@ falloff, corners at `1 - v`) and `--distortion` (faint barrel, lines bow outward
 are post effects applied before tonemapping — e.g. `--vignette 0.25 --distortion 0.02`
 for a gentle product-still look, or `--aperture 0.06` for a macro close-up. All are
 also config keys (`vignette`, `distortion`, `aperture`, `focus_dist`) and are forwarded
-by `spin_stills.py` to every still of a spin series. Defaults are zero, so scenes
-render unchanged unless you ask for them. For a light bokeh (whole gem sharp,
-backdrop blurred) you can also let the scene generator pick the aperture from the
-report's stone dimensions: `py report_to_toml.py <report.pdf> --bokeh 1` writes an
-`aperture` into `[camera]` sized so the stone's own depth stays inside the DOF. Note: add `--frames 1` for a single still —
+by `spin_stills.py` to every still of a spin series. Defaults are zero (pinhole), so
+scenes render unchanged unless you ask for them. Note: do not open the aperture for
+"background bokeh" on gem shots — the stone's refracted interior is a virtual image
+far behind the focal plane, so any lens blur that softens the backdrop also softens
+the reflections inside the gem (measured: aperture 0.09 costs ~13% of the stone's
+edge sharpness while the textureless grey sweep gains nothing). Note: add `--frames 1` for a single still —
 without it the scene's `[animation.orbit]` renders the camera turntable into a directory.
 
 ## Controls
@@ -192,7 +193,7 @@ without it the scene's `[animation.orbit]` renders the camera turntable into a d
 
 - **`report_to_toml.py`** — turns an IGI/GIA grading-report PDF into a renderable `scenes/<report>.toml`
   (stdlib only; see "From a grading-report PDF" below):
-  `py report_to_toml.py 625469899.pdf [--env assets/studio_kontrast_04_8k.hdr] [--material X] [--cut Y] [--gap-mm 0.0] [--no-chart] [--lights] [--grey] [--bokeh S] [--no-caustics] [--no-animation]`
+  `py report_to_toml.py 625469899.pdf [--env assets/studio_kontrast_04_8k.hdr] [--material X] [--cut Y] [--gap-mm 0.0] [--no-chart] [--lights] [--grey] [--no-caustics] [--no-animation]`
 - **`spin_stills.py`** — renders a gem-rotation still series (one crisp still per `--spin <deg>`,
   no motion blur, camera fixed):
   `py spin_stills.py scenes/625469899.toml [-n 96] [-o out/] [--preset final --width 1280 --height 720] [--tonemapper agx|aces] [--exposure f] [--spectral-bundles K] [--firefly f] [--dry-run]`
