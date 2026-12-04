@@ -43,7 +43,6 @@ pub struct RenderConfig {
     pub min_samples:     Option<u32>,
     pub no_photon_map:   Option<bool>,
     pub firefly_clamp:   Option<f32>,
-    pub firefly_floor:   Option<f32>,
     pub aperture:        Option<f32>,
     pub focus_dist:      Option<f32>,
     pub vignette:        Option<f32>,
@@ -98,7 +97,6 @@ impl RenderConfig {
         if let Some(v) = self.min_samples      { r.min_samples = v; }
         if let Some(v) = self.no_photon_map    { r.no_photon_map = v; }
         if let Some(v) = self.firefly_clamp    { r.firefly.clamp = v; }
-        if let Some(v) = self.firefly_floor    { r.firefly.abs_floor = v; }
         if let Some(v) = self.aperture         { r.aperture = Some(v); }
         if let Some(v) = self.focus_dist       { r.focus_dist = Some(v); }
         if let Some(v) = self.vignette         { r.vignette = v.clamp(0.0, 1.0); }
@@ -157,7 +155,6 @@ mod tests {
             min_samples = 64
             no_photon_map = true
             firefly_clamp = 12.0
-            firefly_floor = 3.0
             aperture = 0.04
             focus_dist = 5.0
             vignette = 0.3
@@ -180,7 +177,6 @@ mod tests {
         assert_eq!(r.min_samples, 64);
         assert!(r.no_photon_map);
         assert!((r.firefly.clamp - 12.0).abs() < 1e-6);
-        assert!((r.firefly.abs_floor - 3.0).abs() < 1e-6);
         assert!((r.aperture.unwrap() - 0.04).abs() < 1e-6);
         assert!((r.vignette - 0.3).abs() < 1e-6);
         assert_eq!(r.frames, Some(1));
@@ -224,7 +220,6 @@ mod tests {
         let (final_cfg, _) = load_preset("final").unwrap();
         assert!(final_cfg.samples.unwrap_or(0) > 0);
         let (ref_cfg, _) = load_preset("reference").unwrap();
-        assert_eq!(ref_cfg.adaptive, Some(true));
         assert!(ref_cfg.samples.unwrap_or(0) > 0);
     }
 

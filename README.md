@@ -43,7 +43,6 @@ spectral_bundles = 4     # k wavelengths per dispersive path (1-8; 1 = classic h
 seed = 0                 # RNG stream offset for independent renders (0 = default stream)
 exposure = 1.15
 firefly_clamp = 8.0
-firefly_floor = 5.0
 aperture = 0.06
 focus_dist = 5.6651
 vignette = 0.40
@@ -100,7 +99,7 @@ the scene content, the other the camera and the compute, so they never mix.
 ```
 
 Advanced flags, still accepted on the CLI but meant for `renderer.toml` (config keys in
-parentheses): `--firefly` / `--firefly-floor` (`firefly_clamp` / `firefly_floor`),
+parentheses): `--firefly` (`firefly_clamp`),
 `--aperture` / `--focus-dist` / `--vignette` / `--distortion` (`aperture` / `focus_dist` /
 `vignette` / `distortion`), `--convergence` / `--min-samples` (`convergence_pct` /
 `min_samples`), `--no-photon-map` (`no_photon_map = true`), `--spectral-bundles`
@@ -112,13 +111,14 @@ Recommended workflow: render once with `--preset reference`, iterate with `--pre
 ### Firefly control
 
 Specular highlights and caustic paths occasionally produce a single sample far brighter than the
-pixel's running mean (a "firefly"). The renderer clamps any sample whose luminance exceeds
-`max(--firefly × running pixel mean, --firefly-floor)` down to that threshold, but only after
-`FIREFLY_MIN_SAMPLES` (4) samples so a dark pixel's first legitimate bright sample isn't crushed
-(the floor exists for the same reason). This biases high-variance pixels slightly dark, which is
+pixel's running mean (a "firefly"). The renderer clamps any sample whose max RGB channel exceeds
+`max(--firefly × running pixel mean peak, 1.0)` down to that threshold, but only after
+`FIREFLY_MIN_SAMPLES` (4) samples so a dark pixel's first legitimate bright sample isn't crushed.
+Keying on the max channel (not luminance) also catches saturated blue/violet dispersion spikes,
+which have near-zero luminance. This biases high-variance pixels slightly dark, which is
 usually invisible and keeps interactive previews clean.
 
-- Default `--firefly 8.0 --firefly-floor 5.0` is right for previews and most stills.
+- Default `--firefly 8.0` is right for previews and most stills.
 - For final high-SPP renders prefer `--firefly 0 --denoise`: clamping off (no bias) and let OIDN
   remove the speckles instead. Lower values (e.g. `--firefly 16`) only if you render raw without
   the denoiser.

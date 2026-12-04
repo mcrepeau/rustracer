@@ -123,8 +123,18 @@ pub fn spectral_to_rgb(lambda: f32) -> Color {
 // fire reads as a balanced rainbow like in jewelry photography.
 
 static FIRE_NORMS: OnceLock<[f32; 3]> = OnceLock::new();
-/// Exponent applied to ȳ(λ) in the fire tint (0.5 = square-root luminance).
-const FIRE_LUMA_POW: f32 = 0.5;
+/// Exponent applied to ȳ(λ) in the fire tint (default 0.5 = square-root
+/// luminance). Sweepable via the FIRE_LUMA_POW env var: 0.0 = full rainbow
+/// fire (more violet sparkle), 1.0 = whitest fire.
+fn fire_luma_pow() -> f32 {
+    static P: OnceLock<f32> = OnceLock::new();
+    *P.get_or_init(|| {
+        std::env::var("FIRE_LUMA_POW").ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.5_f32)
+            .clamp(0.0_f32, 1.0)
+    })
+}
 /// Floor for the luminance weight so deep violet is dimmed, not erased.
 const FIRE_LUMA_FLOOR: f32 = 0.08;
 
@@ -148,7 +158,7 @@ fn fire_desat() -> f32 {
 /// Luminance-weighted CMF colour at CIE (x,y,z), optionally desaturated toward
 /// its own luminance. This is the un-normalised fire tint.
 fn fire_color(x: f32, y: f32, z: f32) -> [f32; 3] {
-    let w = y.powf(FIRE_LUMA_POW).max(FIRE_LUMA_FLOOR);
+    let w = y.powf(fire_luma_pow()).max(FIRE_LUMA_FLOOR);
     let [r, g, b] = xyz_to_srgb_clamped(x, y, z);
     let mut c = [r * w, g * w, b * w];
     let d = fire_desat();

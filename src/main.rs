@@ -122,7 +122,9 @@ fn run_bench() {
 // ── Headless render ───────────────────────────────────────────────────────────
 
 /// Runtime firefly-clamp settings (defaults are the compile-time consts below;
-/// `--firefly` / `--firefly-floor` override them per render).
+/// `--firefly` overrides the clamp multiplier per render; the absolute floor
+/// is fixed — with the max-channel clamp 1.0 protects first samples without
+/// leaving visible dots in dark areas).
 #[derive(Clone, Copy)]
 pub(crate) struct FireflyConfig {
     pub(crate) clamp:       f32,   // <= 0 disables clamping entirely
@@ -248,7 +250,7 @@ fn print_help() {
     println!("                        firefly_clamp = 8.0, vignette = 0.25  (all keys optional)");
     println!();
     println!("ADVANCED FLAGS (still accepted on the CLI; prefer the matching renderer.toml key):");
-    println!("  --firefly <f> / --firefly-floor <f>     firefly_clamp / firefly_floor");
+    println!("  --firefly <f>                          firefly_clamp (default 8.0; 0 = off)");
     println!("  --aperture <f> / --focus-dist <f>      aperture / focus_dist");
     println!("  --vignette <f> / --distortion <k>      vignette / distortion");
     println!("  --convergence <pct> / --min-samples <n> convergence_pct / min_samples (with --adaptive)");
@@ -312,7 +314,6 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--seed"          => r.seed = val!().parse::<u64>()
                 .map_err(|e| format!("--seed: {e}"))?,
             "--firefly"       => r.firefly.clamp = val!().parse::<f32>().map_err(|e| format!("--firefly: {e}"))?,
-            "--firefly-floor" => r.firefly.abs_floor = val!().parse::<f32>().map_err(|e| format!("--firefly-floor: {e}"))?,
             "--aperture"      => r.aperture   = Some(val!().parse::<f32>().map_err(|e| format!("--aperture: {e}"))?),
             "--focus-dist"    => r.focus_dist = Some(val!().parse::<f32>().map_err(|e| format!("--focus-dist: {e}"))?),
             "--vignette"      => r.vignette   = val!().parse::<f32>().map_err(|e| format!("--vignette: {e}"))?.clamp(0.0, 1.0),
@@ -712,12 +713,15 @@ const ADAPTIVE_THRESHOLD:   f32 = 0.05;
 /// Photon-map caustics are unaffected: the photon irradiance estimate is
 /// constant across samples, so it contributes equally to every sample and
 /// never appears as a spike relative to the running mean.
-// Defaults for FireflyConfig; override per render with --firefly / --firefly-floor.
+// Defaults for FireflyConfig; the clamp multiplier is overridable per render
+// with --firefly. The absolute floor is fixed at 1.0 (max-channel units): high
+// enough to protect a dark pixel's first legitimate bright sample, low enough
+// not to leave visible clamped dots in shadows.
 const FIREFLY_CLAMP:        f32 = 8.0;
 const FIREFLY_MIN_SAMPLES:  u32 = 4;
 /// Absolute floor (linear max-channel) for the firefly-clamp threshold — see
 /// accumulate_sample. Samples below this are never clamped.
-const FIREFLY_ABS_FLOOR:    f32 = 5.0;
+const FIREFLY_ABS_FLOOR:    f32 = 1.0;
 
 #[cfg(feature = "denoise")]
 fn spawn_denoiser(
@@ -1285,8 +1289,8 @@ mod firefly_tests {
         }
         scratch[0] = Color::new(100.0, 100.0, 100.0);   // firefly
         accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
-        // clamped to max(8*0, 5.0) = 5.0 luminance
-        assert!((acc[0].x / n[0] as f32 - 5.0 / 5.0).abs() < 1e-4, "mean should be 5/5=1, got {}", acc[0].x / n[0] as f32);
+        // clamped to max(8*0, FIREFLY_ABS_FLOOR=1.0) = 1.0 peak
+        assert!((acc[0].x / n[0] as f32 - 1.0 / 5.0).abs() < 1e-4, "mean should be 1/5=0.2, got {}", acc[0].x / n[0] as f32);
     }
 
     #[test]
