@@ -1,0 +1,8 @@
+.git
+target/
+renders/
+scenes/assets/
+examples/
+*.png
+*.mp4
+__pycache__/
