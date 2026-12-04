@@ -1,8 +1,24 @@
+# Mirrors .gitignore: everything tracked in the repo ships in the image
+# (scenes, assets/env maps, presets, scripts); generated scenes, purchased
+# assets and build junk stay out.
 .git
 target/
+frames/
 renders/
-scenes/assets/
-examples/
-*.png
-*.mp4
+scenes/*_spin/
+.DS_Store
+.claude/
+.idea/
+path/
 __pycache__/
+*.pdf
+!examples/*.pdf
+scenes/assets/*_4k.hdr
+scenes/assets/*_8k.hdr
+!scenes/assets/studio_small_09_8k.hdr
+scenes/gem_*.toml
+scenes/[0-9]*.toml
+scenes/LG*.toml
+scenes/assets/greyChart_*
+scenes/assets/hdri_lightbox_*
+scenes/assets/camera_*
