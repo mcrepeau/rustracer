@@ -1,10 +1,10 @@
-# Preset "preview": quick interactive-quality still.
-# Measured on the gem scene (640x400): 16 spp x 2 spectral bundles + OIDN 0.6
-# keeps the same per-wavelength sample count as the old 32 spp at lower cost
-# (shared camera/entry segments) and fewer fireflies in the fringes; ~0.4 s.
-# Use final for shipping, reference for ground truth.
+# Preset "preview": quick iteration and composition checks.
+# Measured on the gem scene (1080x1080): 32 spp, photon map off, OIDN blend 0.8;
+# ~3 s. The moderate denoise blend keeps facet edges readable while cleaning
+# enough noise for judging framing and broad lighting. Use final for delivery.
 # `denoise` needs the denoise feature (cargo build --release --features denoise);
 # without the feature this key is ignored and the render is raw.
 samples = 32
 no_photon_map = true
-denoise = 0.6
+denoise = 0.8
+tonemapper = "aces"

@@ -33,6 +33,12 @@ impl SceneData {
     /// Rebuild only the photon map, reusing the current world BVH.
     /// Call this after sun-direction changes.
     pub fn rebuild_caustics(&mut self) {
+        self.rebuild_caustics_with_power_clamp(true);
+    }
+
+    /// Rebuild with optional photon-power clipping. Disable clipping for a
+    /// high-variance reference estimate of caustic energy.
+    pub fn rebuild_caustics_with_power_clamp(&mut self, clamp_power: bool) {
         if !self.enable_caustics { return; }
         let r   = self.caustic_gather_radius;
         let n   = self.caustic_num_photons;
@@ -47,7 +53,7 @@ impl SceneData {
             let power_dir = (sun_dir + perp * 0.04).unit();
             let sun_color = self.background.eval(power_dir) * std::f32::consts::PI;
             self.photon_map = Some(Arc::new(
-                PhotonMap::build(world.as_ref(), sun_dir, sun_color, n, r)
+                PhotonMap::build(world.as_ref(), sun_dir, sun_color, n, r, clamp_power)
             ));
         } else if let Some(em) = self.background.env() {
             // Env map is the only light source: emit photons with directions
@@ -56,11 +62,11 @@ impl SceneData {
             // per-photon power — a single fixed direction can land between
             // softboxes and carry almost no power.
             self.photon_map = Some(Arc::new(
-                PhotonMap::build_env(world.as_ref(), em, n, r)
+                PhotonMap::build_env(world.as_ref(), em, n, r, clamp_power)
             ));
         } else if let Some((origin, u, v, color)) = self.caustic_quad {
             self.photon_map = Some(Arc::new(
-                PhotonMap::build_from_quad(world.as_ref(), origin, u, v, color, n, r)
+                PhotonMap::build_from_quad(world.as_ref(), origin, u, v, color, n, r, clamp_power)
             ));
         }
     }

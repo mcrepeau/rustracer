@@ -155,6 +155,7 @@ pub(crate) struct RenderArgs {
     pub(crate) convergence_pct:  f32,
     pub(crate) min_samples:      u32,
     pub(crate) no_photon_map:    bool,
+    pub(crate) photon_clamp:     bool,
     pub(crate) frames:          Option<u32>,
     pub(crate) spin:            Option<f32>,
     pub(crate) spectral_bundles: u32,
@@ -182,6 +183,7 @@ impl Default for RenderArgs {
             convergence_pct: 99.0,
             min_samples:     128,
             no_photon_map:   false,
+            photon_clamp:    true,
             frames:          None,
             spin:            None,
             spectral_bundles: 1,
@@ -255,6 +257,7 @@ fn print_help() {
     println!("  --vignette <f> / --distortion <k>      vignette / distortion");
     println!("  --convergence <pct> / --min-samples <n> convergence_pct / min_samples (with --adaptive)");
     println!("  --no-photon-map                        no_photon_map = true  (disable caustic photon map)");
+    println!("  --no-photon-clamp                      photon_clamp = false  (unclamped, high-variance caustics)");
   println!("  --spectral-bundles <k>                 spectral_bundles = k  (1-8 wavelengths per dispersive path, default 1)");
   println!("  --seed <n>                             seed = n  (independent RNG stream for noise studies, default 0)");
 }
@@ -309,6 +312,7 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--min-samples"   => r.min_samples = val!().parse::<u32>()
                 .map_err(|e| format!("--min-samples: {e}"))?,
             "--no-photon-map" => r.no_photon_map = true,
+            "--no-photon-clamp" => r.photon_clamp = false,
             "--spectral-bundles" => r.spectral_bundles = val!().parse::<u32>()
                 .map_err(|e| format!("--spectral-bundles: {e}"))?.clamp(1, 8),
             "--seed"          => r.seed = val!().parse::<u64>()
@@ -349,7 +353,7 @@ fn run_render(args: RenderArgs) {
             std::process::exit(1);
         }
     };
-    if !args.no_photon_map { scene.rebuild_caustics(); }
+    if !args.no_photon_map { scene.rebuild_caustics_with_power_clamp(args.photon_clamp); }
     if let Some(a) = args.aperture   { scene.cam_init.aperture = a; }
     if let Some(f) = args.focus_dist { scene.cam_init.focus_dist = f; }
 
@@ -393,6 +397,7 @@ fn run_render(args: RenderArgs) {
         println!("Optics:     vignette {:.3}  barrel {:.3}", args.vignette, args.distortion);
     }
     if args.no_photon_map { println!("Photon map: off"); }
+    else if !args.photon_clamp { println!("Photon power clamp: off"); }
     if args.spectral_bundles > 1 {
         println!("Bundles:    {} wavelengths per dispersive path", args.spectral_bundles);
     }

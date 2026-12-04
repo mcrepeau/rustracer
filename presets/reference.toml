@@ -1,8 +1,9 @@
-# Preset "reference": ground-truth quality for A/B comparisons.
-# Adaptive sampling until 99% of pixels converge (min 128 spp), hard cap 4096 spp.
-# Slow (raw, no OIDN) — use it to judge whether preview/final are good enough.
-adaptive = true
-min_samples = 128
-convergence_pct = 99.0
-samples = 4096
-spectral_bundles = 4
+# Preset "reference": raw high-sample comparison, including unclamped caustics.
+# The photon map still has finite photon count and gather radius; increase the
+# scene's num_photons or reduce gather_radius when comparing fine caustic detail.
+# Unclamped photon powers have higher variance and can produce bright speckles.
+samples = 2048
+spectral_bundles = 1
+firefly_clamp = 0
+photon_clamp = false
+tonemapper = "aces"

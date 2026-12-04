@@ -42,6 +42,7 @@ pub struct RenderConfig {
     pub convergence_pct: Option<f32>,
     pub min_samples:     Option<u32>,
     pub no_photon_map:   Option<bool>,
+    pub photon_clamp:    Option<bool>,
     pub firefly_clamp:   Option<f32>,
     pub aperture:        Option<f32>,
     pub focus_dist:      Option<f32>,
@@ -96,6 +97,7 @@ impl RenderConfig {
         if let Some(v) = self.convergence_pct  { r.convergence_pct = v.clamp(0.0, 100.0); }
         if let Some(v) = self.min_samples      { r.min_samples = v; }
         if let Some(v) = self.no_photon_map    { r.no_photon_map = v; }
+        if let Some(v) = self.photon_clamp     { r.photon_clamp = v; }
         if let Some(v) = self.firefly_clamp    { r.firefly.clamp = v; }
         if let Some(v) = self.aperture         { r.aperture = Some(v); }
         if let Some(v) = self.focus_dist       { r.focus_dist = Some(v); }

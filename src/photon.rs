@@ -37,13 +37,15 @@ pub struct PhotonMap {
 
 impl PhotonMap {
     /// Trace `num_photons` from a directional disk facing `sun_dir` and build
-    /// the map.  `sun_color` should be `background.eval(sun_dir) * PI`.
+    /// the map. `sun_color` should be `background.eval(sun_dir) * PI`.
+    /// Set `clamp_power` to false for an unclamped, higher-variance estimate.
     pub fn build(
         world:         &dyn Hittable,
         sun_dir:       Vec3,
         sun_color:     Color,
         num_photons:   u32,
         gather_radius: f32,
+        clamp_power:   bool,
     ) -> Self {
         let sun_down    = (-sun_dir).unit();
         let up          = if sun_down.x.abs() < 0.999 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
@@ -81,7 +83,7 @@ impl PhotonMap {
         // single photon may spike to 32x the mean, but never to an absolute value
         // that dwarfs the mean (with a caster-hugging disk the old fixed heuristic
         // was ~1000x the mean and produced visible single-photon dots).
-        let power_clamp = 32.0 * peak(power);
+        let power_clamp = clamp_power.then(|| 32.0 * peak(power));
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -105,12 +107,14 @@ impl PhotonMap {
     /// direction importance-sampled from the map's luminance CDF — and build
     /// the caustic map.  Unlike a fixed directional source, this concentrates
     /// photons on the map's real bright sources (softboxes, sun), so the stored
-    /// power matches what the env actually lights the scene with.
+    /// power matches what the env actually lights the scene with. `clamp_power`
+    /// disables the storage clamp for a higher-variance reference estimate.
     pub fn build_env(
         world:         &dyn Hittable,
         env:           &crate::renderer::EnvMapData,
         num_photons:   u32,
         gather_radius: f32,
+        clamp_power:   bool,
     ) -> Self {
         const SCENE_CLIP: f32 = 1.0e3;
         // Same disk-sizing rule as build(): hug the caustic casters.
@@ -125,18 +129,21 @@ impl PhotonMap {
             None => (Vec3::new(0.0, 0.0, 0.0), DISK_R),
         };
         let disk_area = PI * disk_r * disk_r;
-        // Estimate E[L(d)/p(d)] with a small deterministic pre-pass, then clamp
-        // stored photon power to 32x the mean per-photon power — same rule as
-        // build(), so rare bright directions can't become single-photon dots.
-        let mut rng0 = SmallRng::seed_from_u64(0xC0FFEE);
-        let mut acc = 0.0f32;
-        let pre = 4096u32;
-        for _ in 0..pre {
-            let (d, pdf) = env.sample_dir(&mut rng0);
-            if pdf > 0.0 { acc += peak(env.sample(d)) / pdf; }
-        }
-        let mean_peak_over_p = acc / pre as f32;
-        let power_clamp = 32.0 * mean_peak_over_p * disk_area / num_photons as f32;
+        // Estimate E[max(L)/p] with a deterministic pre-pass when clamping is
+        // enabled. Reference renders can skip both this clamp and its pre-pass.
+        let power_clamp = if clamp_power {
+            let mut rng0 = SmallRng::seed_from_u64(0xC0FFEE);
+            let mut acc = 0.0f32;
+            let pre = 4096u32;
+            for _ in 0..pre {
+                let (d, pdf) = env.sample_dir(&mut rng0);
+                if pdf > 0.0 { acc += peak(env.sample(d)) / pdf; }
+            }
+            let mean_peak_over_p = acc / pre as f32;
+            Some(32.0 * mean_peak_over_p * disk_area / num_photons as f32)
+        } else {
+            None
+        };
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -166,6 +173,7 @@ impl PhotonMap {
     }
 
     /// Trace `num_photons` emitted as a Lambertian source from a quad and build.
+    /// `clamp_power` disables the storage clamp for a higher-variance estimate.
     pub fn build_from_quad(
         world:         &dyn Hittable,
         light_origin:  Point3,
@@ -174,13 +182,14 @@ impl PhotonMap {
         light_color:   Color,
         num_photons:   u32,
         gather_radius: f32,
+        clamp_power:   bool,
     ) -> Self {
         let cross     = light_u.cross(light_v);
         let quad_area = cross.length();
         let normal    = cross / quad_area; // unit normal, emission side
         let (t_axis, b_axis) = normal.onb();
         let power     = light_color * (quad_area * PI / num_photons as f32);
-        let power_clamp = 32.0 * peak(power);
+        let power_clamp = clamp_power.then(|| 32.0 * peak(power));
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -317,7 +326,7 @@ fn trace_photon(
     world:     &dyn Hittable,
     origin:    Point3,
     dir:       Vec3,
-    power_clamp: f32,
+    power_clamp: Option<f32>,
     power:  Color,
     rng:    &mut SmallRng,
 ) -> Option<KdPhoton> {
@@ -346,8 +355,10 @@ fn trace_photon(
                 // Clamp spectral spikes once at storage, not per bounce.
                 // Max-channel metric: a luminance clamp lets saturated blue/violet
                 // CMF spikes through (low luminance, huge peak).
-                let pk = peak(power);
-                if pk > power_clamp { power *= power_clamp / pk; }
+                if let Some(power_clamp) = power_clamp {
+                    let pk = peak(power);
+                    if pk > power_clamp { power *= power_clamp / pk; }
+                }
                 let nor = rec.normal;
                 return Some(KdPhoton {
                     pos:   [rec.p.x, rec.p.y, rec.p.z],
@@ -444,7 +455,7 @@ mod tests {
         assert!(bb.max.x - bb.min.x < 2.0, "photon disk bounds must hug the sphere");
         assert!(world.bounding_box().unwrap().max.x > 1.0e4, "full bbox still has the plane proxy");
 
-        let map = PhotonMap::build(&world, Vec3::new(0.0, 1.0, 0.0), Color::new(10.0, 10.0, 10.0), 20_000, 0.5);
+        let map = PhotonMap::build(&world, Vec3::new(0.0, 1.0, 0.0), Color::new(10.0, 10.0, 10.0), 20_000, 0.5, true);
         assert!(map.nodes.len() > 2_000,
                 "expected most photons to reach the floor via the glass sphere, got {}", map.nodes.len());
     }

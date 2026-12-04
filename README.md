@@ -43,6 +43,7 @@ spectral_bundles = 4     # k wavelengths per dispersive path (1-8; 1 = classic h
 seed = 0                 # RNG stream offset for independent renders (0 = default stream)
 exposure = 1.15
 firefly_clamp = 8.0
+photon_clamp = true     # false keeps rare bright caustic photons unclipped (high variance)
 aperture = 0.06
 focus_dist = 5.6651
 vignette = 0.40
@@ -69,9 +70,9 @@ rustracer --render --scene scenes/702531654.toml --preset final --output out.png
 
 | `--preset` | File | What it is |
 |---|---|---|
-| `preview` | `presets/preview.toml` | 16 spp x 2 spectral bundles + OIDN 0.6 — fast iteration (~0.4 s at 640x400) |
-| `final` | `presets/final.toml` | 256 spp x 4 spectral bundles + OIDN 1.0 + `firefly_clamp = 0` + ACES — shipping stills (glints survive; use 512 spp for hero shots) |
-| `reference` | `presets/reference.toml` | adaptive, 99% convergence, min 128 spp, cap 4096 spp, raw — ground truth for A/B |
+| `preview` | `presets/preview.toml` | 32 spp, photon map off, OIDN blend 0.8 — fast composition/material iteration (~3 s on the 1080² gem render) |
+| `final` | `presets/final.toml` | 256 spp × 2 spectral bundles, OIDN blend 0.9, camera firefly clamp off, ACES — clean shipping stills (~64 s on the same render) |
+| `reference` | `presets/reference.toml` | 2048 spp × 1 bundle, no denoising, camera and photon power clamps off — noisy, high-variance caustic reference (~342 s on the same render) |
 
 Add your own by dropping a file in `presets/` (or anywhere, via `--config PATH`).
 
@@ -102,7 +103,8 @@ Advanced flags, still accepted on the CLI but meant for `renderer.toml` (config 
 parentheses): `--firefly` (`firefly_clamp`),
 `--aperture` / `--focus-dist` / `--vignette` / `--distortion` (`aperture` / `focus_dist` /
 `vignette` / `distortion`), `--convergence` / `--min-samples` (`convergence_pct` /
-`min_samples`), `--no-photon-map` (`no_photon_map = true`), `--spectral-bundles`
+`min_samples`), `--no-photon-map` (`no_photon_map = true`), `--no-photon-clamp`
+(`photon_clamp = false`), `--spectral-bundles`
 (`spectral_bundles`), `--seed` (`seed`).
 
 Recommended workflow: render once with `--preset reference`, iterate with `--preset preview`, ship with
@@ -119,9 +121,8 @@ which have near-zero luminance. This biases high-variance pixels slightly dark, 
 usually invisible and keeps interactive previews clean.
 
 - Default `--firefly 8.0` is right for previews and most stills.
-- For final high-SPP renders prefer `--firefly 0 --denoise`: clamping off (no bias) and let OIDN
-  remove the speckles instead. Lower values (e.g. `--firefly 16`) only if you render raw without
-  the denoiser.
+- For final high-SPP renders prefer `--firefly 0 --denoise`: camera-path clamping is off and OIDN handles residual noise. The photon map keeps its separate storage clamp by default; set `photon_clamp = false` (or pass `--no-photon-clamp`) only for an unclamped caustic reference, which can be very noisy.
+- Use a higher clamp multiplier (e.g. `--firefly 16`) if you render raw and want fewer clipped highlights.
 - `spin_stills.py --firefly <f>` forwards the flag to every still of a spin series.
 
 ### Caustics (photon map)
@@ -131,6 +132,11 @@ reaches a diffuse surface through specular bounces, e.g. through a gem). The map
 built once per render, so its Epanechnikov gather radius stays fixed across camera
 samples. Increase `num_photons` for a less noisy caustic estimate or increase
 `gather_radius` for a smoother, blurrier estimate.
+Photon power clamping is enabled by default to limit rare extreme deposits; set
+`photon_clamp = false` (or pass `--no-photon-clamp`) for an unclamped caustic
+reference. The reference preset does this and leaves the image raw so denoising
+and clamping do not hide caustic variance. Timings above are from one 1080² gem
+render and vary by machine.
 
 ### Camera optics (macro look)
 
@@ -382,8 +388,8 @@ photon map work, OIDN experiments, tonemapping choices) lives in
 |---|---|---|---|
 | `MAX_DEPTH` | `src/renderer.rs` | `50` | Maximum ray bounce depth. Lower cuts render time but loses energy in glass/mirror-heavy scenes. |
 | `ADAPTIVE_THRESHOLD` | `src/main.rs` | `0.05` | Relative standard error (σ/μ, per channel) below which a pixel is converged and skipped. |
-| `FIREFLY_CLAMP` | `src/main.rs` | `8.0` | Default for the runtime `--firefly` flag: samples above `max(clamp × running pixel mean, floor)` luminance are scaled down to that threshold. Downward bias on high-variance pixels — use `--denoise` for bias-free firefly suppression in finals, or `--firefly 0` to disable. |
+| `FIREFLY_CLAMP` | `src/main.rs` | `8.0` | Default for the runtime `--firefly` flag: samples whose maximum RGB channel exceeds `max(clamp × running mean peak, 1.0)` are scaled down after the minimum sample count. Downward bias on high-variance pixels — use `--denoise` for firefly suppression in finals, or `--firefly 0` to disable. |
 | `FIREFLY_MIN_SAMPLES` | `src/main.rs` | `4` | Minimum samples before per-pixel firefly clamping activates. |
-| `FIREFLY_ABS_FLOOR` | `src/main.rs` | `5.0` | Absolute floor (linear luminance) for the clamp threshold — without it, a pixel whose running mean is still ~0 clamps its first legitimate bright sample to ~0 and renders black. |
+| `FIREFLY_ABS_FLOOR` | `src/main.rs` | `1.0` | Absolute floor for the clamp threshold in linear max-channel units; protects early bright samples while the running mean is near zero. |
 | `FIRE_LUMA_POW` | `src/spectrum.rs` | `0.5` | Exponent applied to the photopic luminance ȳ(λ) in the `spectral_fire_rgb` dispersion tint. Higher (→1.0) dims violet/blue fire harder so the gem reads warmer/whiter; lower (→0.0) gives full rainbow fire with more blue/violet sparkle. The tint stays per-channel normalised, so white light is white on average at any value. |
 | `FIRE_LUMA_FLOOR` | `src/spectrum.rs` | `0.08` | Floor for the ȳ(λ)^`FIRE_LUMA_POW` weight so deep violet (380–420 nm) is dimmed, not erased, in the fire tint. |
