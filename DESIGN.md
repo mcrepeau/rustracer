@@ -82,8 +82,8 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   Absolute clamps calibrated to the old scene-sized disk were ~1000x the
   mean and produced single-photon spectral firefly dots at high spp.
 - Gather: Epanechnikov kd-tree with hemisphere filtering (opposite-normal
-  photons rejected), progressive radius scale sqrt(64/(64+spp)) so caustics
-  sharpen as samples accumulate.
+  photons rejected). The radius stays fixed because the photon map is built
+  once; shrinking it without adding photons increases variance.
 - Scene knobs: `[caustics] gather_radius / num_photons`. Measured best for
   the 0.23ct round brilliant at 512^2/256spp vs a 1000spp reference:
   radius 0.03, 8M photons.

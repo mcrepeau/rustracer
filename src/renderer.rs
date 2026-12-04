@@ -782,8 +782,10 @@ pub fn render_tiles(
 
             let u = (col as f32 + u_jitter) / w_denom;
             let v = (ray_y as f32 + v_jitter) / h_denom;
-            // Progressive gather radius: shrink the caustic kernel with spp.
-            let pm_scale = (64.0 / (64.0 + sample_idx as f32)).sqrt();
+            // The photon map is built once with a fixed number of photons, so
+            // keep its gather radius fixed across camera samples. Shrinking it
+            // without adding photons only increases caustic variance.
+            let pm_scale = 1.0;
             let mut cam_ray = camera.get_ray(u, v, &mut rng);
             // Animation frames blur over their own time slice [t0, t1), not [0, 1).
             if let Some((t0, t1)) = frame_time {

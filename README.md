@@ -127,11 +127,10 @@ usually invisible and keeps interactive previews clean.
 ### Caustics (photon map)
 
 The path tracer uses NEE for direct light plus a photon map for caustics (light that
-reaches a diffuse surface through specular bounces, e.g. through a gem). The photon-map
-caustics use a *progressive gather radius*: the Epanechnikov kernel shrinks as
-`sqrt(64 / (64 + spp))` over the accumulated samples, so the caustic sharpens as the
-render converges instead of staying blurred at the base `gather_radius`. Energy is
-conserved — the kernel normaliser is rescaled for the effective radius.
+reaches a diffuse surface through specular bounces, e.g. through a gem). The map is
+built once per render, so its Epanechnikov gather radius stays fixed across camera
+samples. Increase `num_photons` for a less noisy caustic estimate or increase
+`gather_radius` for a smoother, blurrier estimate.
 
 ### Camera optics (macro look)
 

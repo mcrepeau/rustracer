@@ -218,9 +218,8 @@ impl PhotonMap {
     /// Epanechnikov-filtered irradiance at `pos` on a surface with outward
     /// `normal`, pre-divided by π.  Photons on the opposite hemisphere
     /// (stored normal · shading normal ≤ 0) are silently skipped.
-    /// `scale` shrinks the gather radius (progressive photon mapping: the
-    /// kernel narrows as spp grows so caustics sharpen instead of staying
-    /// blurred at the base radius); the normaliser is rescaled to match.
+    /// `scale` adjusts the effective gather radius and its normaliser together.
+    /// Keep it fixed when the photon map itself is not being replenished.
     pub fn irradiance_scaled(&self, pos: Point3, normal: Vec3, scale: f32) -> Color {
         if self.nodes.is_empty() {
             return Color::default();
