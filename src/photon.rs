@@ -77,11 +77,11 @@ impl PhotonMap {
         };
         let disk_area   = PI * disk_r * disk_r;
         let power       = sun_color * (disk_area / (num_photons as f32 * PI));
-        // Storage luminance clamp proportional to the mean per-photon power: a
+        // Storage max-channel clamp proportional to the mean per-photon power: a
         // single photon may spike to 32x the mean, but never to an absolute value
         // that dwarfs the mean (with a caster-hugging disk the old fixed heuristic
         // was ~1000x the mean and produced visible single-photon dots).
-        let lum_clamp   = 32.0 * power.luminance();
+        let power_clamp = 32.0 * peak(power);
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -92,7 +92,7 @@ impl PhotonMap {
                 let r   = disk_r * rng.gen::<f32>().sqrt();
                 let phi = 2.0 * PI * rng.gen::<f32>();
                 let origin = disk_center + t * (r * phi.cos()) + b * (r * phi.sin());
-                trace_photon(world, origin, sun_down, lum_clamp, power, &mut rng)
+                trace_photon(world, origin, sun_down, power_clamp, power, &mut rng)
             })
             .collect();
 
@@ -133,10 +133,10 @@ impl PhotonMap {
         let pre = 4096u32;
         for _ in 0..pre {
             let (d, pdf) = env.sample_dir(&mut rng0);
-            if pdf > 0.0 { acc += env.sample(d).luminance() / pdf; }
+            if pdf > 0.0 { acc += peak(env.sample(d)) / pdf; }
         }
-        let mean_l_over_p = acc / pre as f32;
-        let lum_clamp = 32.0 * mean_l_over_p * disk_area / num_photons as f32;
+        let mean_peak_over_p = acc / pre as f32;
+        let power_clamp = 32.0 * mean_peak_over_p * disk_area / num_photons as f32;
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -156,7 +156,7 @@ impl PhotonMap {
                 let origin  = center + to_env * disk_r + t * (r * phi.cos()) + b * (r * phi.sin());
                 // Unbiased per-photon power for importance sampling: L(d)/p(d) * disk_area / n.
                 let power   = env.sample(to_env) * (disk_area / (pdf * num_photons as f32));
-                trace_photon(world, origin, travel, lum_clamp, power, &mut rng)
+                trace_photon(world, origin, travel, power_clamp, power, &mut rng)
             })
             .collect();
 
@@ -180,7 +180,7 @@ impl PhotonMap {
         let normal    = cross / quad_area; // unit normal, emission side
         let (t_axis, b_axis) = normal.onb();
         let power     = light_color * (quad_area * PI / num_photons as f32);
-        let lum_clamp = 32.0 * power.luminance();
+        let power_clamp = 32.0 * peak(power);
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
             .into_par_iter()
@@ -198,7 +198,7 @@ impl PhotonMap {
                 let dir = sin_theta * phi.cos() * t_axis
                         + sin_theta * phi.sin() * b_axis
                         + cos_theta * normal;
-                trace_photon(world, origin, dir, lum_clamp, power, &mut rng)
+                trace_photon(world, origin, dir, power_clamp, power, &mut rng)
             })
             .collect();
 
@@ -308,11 +308,17 @@ fn kd_gather(nodes: &[KdPhoton], pos: &[f32; 3], r2: f32, normal: &[f32; 3], acc
 
 // ── photon tracing ────────────────────────────────────────────────────────────
 
+/// Max-channel peak: the firefly-clamp metric. Luminance is blind to saturated
+/// spectral spikes (pure blue has luminance 0.0722*B), which are exactly the
+/// colored dots seen in caustics.
+#[inline]
+fn peak(c: Color) -> f32 { c.x.max(c.y).max(c.z) }
+
 fn trace_photon(
     world:     &dyn Hittable,
     origin:    Point3,
     dir:       Vec3,
-    lum_clamp: f32,
+    power_clamp: f32,
     power:  Color,
     rng:    &mut SmallRng,
 ) -> Option<KdPhoton> {
@@ -331,7 +337,7 @@ fn trace_photon(
         if sr.skip_pdf {
             // Any specular/transmissive bounce counts toward the caustic path —
             // plain (non-spectral) glass included.  Spectral CMF spikes are handled
-            // by the luminance clamp at storage below.
+            // by the max-channel clamp at storage below.
             power     *= sr.attenuation;
             pos        = sr.ray.origin;
             dir        = sr.ray.direction;
@@ -339,8 +345,10 @@ fn trace_photon(
         } else {
             if spec_depth > 0 && rec.mat.can_receive_caustics() {
                 // Clamp spectral spikes once at storage, not per bounce.
-                let lum = power.luminance();
-                if lum > lum_clamp { power *= lum_clamp / lum; }
+                // Max-channel metric: a luminance clamp lets saturated blue/violet
+                // CMF spikes through (low luminance, huge peak).
+                let pk = peak(power);
+                if pk > power_clamp { power *= power_clamp / pk; }
                 let nor = rec.normal;
                 return Some(KdPhoton {
                     pos:   [rec.p.x, rec.p.y, rec.p.z],
