@@ -139,15 +139,19 @@ impl EnvMapData {
             self.cond_cdf[j * w .. (j + 1) * w].partition_point(|&v| v < xi).min(w - 1)
         };
 
-        // Sub-pixel jitter for continuous (u,v) sampling.
+        // Uniform azimuth within the selected column and uniform cos(theta)
+        // within the selected row make the conditional direction density
+        // constant in solid angle inside each texel, including near the poles.
         let u = (i as f32 + rng.gen::<f32>()) / w as f32;
-        let v = (j as f32 + rng.gen::<f32>()) / h as f32;
+        let theta0 = PI * j as f32 / h as f32;
+        let theta1 = PI * (j + 1) as f32 / h as f32;
+        let cos_theta = theta0.cos() + rng.gen::<f32>() * (theta1.cos() - theta0.cos());
+        let theta = cos_theta.clamp(-1.0, 1.0).acos();
 
         // Invert the equirectangular projection used in sample():
         //   u = 0.5 + atan2(x, z) / (2π)  →  φ = 2π(u − 0.5)
         //   v = acos(y) / π                →  θ = πv
         let phi   = 2.0 * PI * (u - 0.5);
-        let theta = PI * v;
         let sin_t = theta.sin();
         let dir   = self.rot_y(Vec3::new(sin_t * phi.sin(), theta.cos(), sin_t * phi.cos()));
 
@@ -173,10 +177,13 @@ impl EnvMapData {
         let h   = self.image.height() as usize;
         let px  = self.image.get_pixel(i as u32, j as u32);
         let lum = Color::new(px[0], px[1], px[2]).luminance();
-        // The sinθ weighting used during CDF construction cancels exactly with the
-        // equirectangular→solid-angle Jacobian (|dω/d(u,v)| = 2π² sinθ), giving:
-        //   p_ω = L(i,j) × W × H / (Z × 2π²)
-        lum * (w * h) as f32 * self.inv_total / (2.0 * PI * PI)
+        // Texel probability from the CDF is L(i,j) sin(theta_center) / Z.
+        // Divide by the exact texel solid angle to get its solid-angle PDF.
+        let theta_center = PI * (j as f32 + 0.5) / h as f32;
+        let theta0 = PI * j as f32 / h as f32;
+        let theta1 = PI * (j + 1) as f32 / h as f32;
+        let texel_solid_angle = (2.0 * PI / w as f32) * (theta0.cos() - theta1.cos());
+        lum * theta_center.sin() * self.inv_total / texel_solid_angle
     }
 }
 
