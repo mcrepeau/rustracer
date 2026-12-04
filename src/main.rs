@@ -592,7 +592,7 @@ fn run_render(args: RenderArgs) {
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
-fn luminance(c: Color) -> f32 { c.luminance() }
+// (luminance() now unused here: the firefly clamp keys on max channel — see accumulate_sample)
 
 /// Accumulates one rendered sample into the accumulator with firefly clamping.
 /// Per-pixel sample counts are always tracked; `adap_conv` is all-false when
@@ -619,16 +619,21 @@ fn accumulate_sample(
             if !sc.x.is_finite() || !sc.y.is_finite() || !sc.z.is_finite() { return; }
             let old_n    = *n;
             let old_mean = if old_n > 0 { *a / old_n as f32 } else { Color::default() };
-            // Firefly clamp keys on luminance (a chromatic spike is still a spike).
-            // The threshold is max(FIREFLY_CLAMP * old_lum, FIREFLY_ABS_FLOOR): without
-            // the absolute floor, a pixel whose running mean is still ~0 (e.g. a dark
-            // pixel whose first samples are all zero) would clamp its first legitimate
-            // bright sample to ~0 and render black despite a healthy true mean.
-            let old_lum  = luminance(old_mean);
+            // Firefly clamp keys on the MAX CHANNEL, not luminance: a saturated
+            // dispersion spike (deep blue/violet from the CMF fire tint) has
+            // near-zero luminance (0.0722*B for pure blue) and would escape a
+            // luminance-based clamp entirely while still reading as a bright
+            // colored dot after tonemapping.
+            // The threshold is max(FIREFLY_CLAMP * old_peak, FIREFLY_ABS_FLOOR):
+            // without the absolute floor, a pixel whose running mean is still ~0
+            // (e.g. a dark pixel whose first samples are all zero) would clamp
+            // its first legitimate bright sample to ~0 and render black despite
+            // a healthy true mean.
+            let old_peak = old_mean.x.max(old_mean.y).max(old_mean.z);
             let sc = if ff.clamp > 0.0 && old_n >= ff.min_samples {
-                let l      = luminance(sc);
-                let thresh = (ff.clamp * old_lum).max(ff.abs_floor);
-                if l > thresh { sc * (thresh / l) } else { sc }
+                let peak   = sc.x.max(sc.y).max(sc.z);
+                let thresh = (ff.clamp * old_peak).max(ff.abs_floor);
+                if peak > thresh { sc * (thresh / peak) } else { sc }
             } else { sc };
             *a  += sc;
             *n  += 1;
@@ -710,7 +715,7 @@ const ADAPTIVE_THRESHOLD:   f32 = 0.05;
 // Defaults for FireflyConfig; override per render with --firefly / --firefly-floor.
 const FIREFLY_CLAMP:        f32 = 8.0;
 const FIREFLY_MIN_SAMPLES:  u32 = 4;
-/// Absolute floor (linear luminance) for the firefly-clamp threshold — see
+/// Absolute floor (linear max-channel) for the firefly-clamp threshold — see
 /// accumulate_sample. Samples below this are never clamped.
 const FIREFLY_ABS_FLOOR:    f32 = 5.0;
 
@@ -1282,6 +1287,25 @@ mod firefly_tests {
         accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
         // clamped to max(8*0, 5.0) = 5.0 luminance
         assert!((acc[0].x / n[0] as f32 - 5.0 / 5.0).abs() < 1e-4, "mean should be 5/5=1, got {}", acc[0].x / n[0] as f32);
+    }
+
+    #[test]
+    fn clamp_catches_saturated_chromatic_spikes() {
+        // A pure-blue dispersion firefly has luminance 0.0722*B — under the old
+        // luminance-keyed clamp it passed untouched (4.33 < floor 5.0); the
+        // max-channel clamp must catch it.
+        let (mut acc, mut scratch, mut n, mut m2, conv) = px();
+        let ff = FireflyConfig { clamp: 16.0, abs_floor: 5.0, ..Default::default() };
+        for _ in 0..4 {
+            scratch[0] = Color::new(0.01, 0.01, 0.01);
+            accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
+        }
+        scratch[0] = Color::new(0.0, 0.0, 60.0);   // blue firefly: lum = 4.33, peak = 60
+        accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
+        let mean = acc[0] / n[0] as f32;
+        // thresh = max(16*0.01, 5.0) = 5.0 -> spike scaled to peak 5.0
+        assert!(mean.z < 2.0, "blue spike must be clamped, mean.z = {mean:?}");
+        assert!(mean.x < 0.1, "other channels stay small, mean = {mean:?}");
     }
 
     #[test]
