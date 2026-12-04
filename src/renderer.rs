@@ -739,8 +739,8 @@ pub fn render_tiles(
     seed:        u64,
 ) {
     let w        = width  as usize;
-    let w_denom  = (width  - 1).max(1) as f32;
-    let h_denom  = (height - 1).max(1) as f32;
+    let w_denom  = width.max(1) as f32;
+    let h_denom  = height.max(1) as f32;
     let strata2  = strata * strata;
     let strata_f = strata as f32;
 
@@ -787,6 +787,9 @@ pub fn render_tiles(
                 (rng.gen::<f32>(), rng.gen::<f32>())
             };
 
+            // Jitter spans each pixel's [index, index + 1) interval. Divide
+            // by the full image dimensions so the image domain is [0, 1),
+            // rather than extending the last row and column beyond the view.
             let u = (col as f32 + u_jitter) / w_denom;
             let v = (ray_y as f32 + v_jitter) / h_denom;
             // The photon map is built once with a fixed number of photons, so
