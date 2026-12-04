@@ -150,22 +150,22 @@ pub(crate) fn build(file: SceneFile, base: &std::path::Path) -> Result<SceneData
                         Arc::new(Cone { center: p3(center), radius, height, mat }),
                     ShapeConfig::Disk { center, normal, radius } =>
                         Arc::new(Disk::new(p3(center), v3(normal), radius, mat)),
-                    ShapeConfig::Diamond { center, radius, table_pct, crown_angle, pavilion_angle, oval_ratio, girdle_facets, girdle_pct, girdle_finish, polish } => {
+                    ShapeConfig::Diamond { center, radius, table_pct, crown_angle, pavilion_angle, oval_ratio, girdle_facets, girdle_pct, girdle_finish } => {
                         validate_diamond_params(radius, table_pct, crown_angle, pavilion_angle, girdle_pct, &format!("objects[{i}]"))
                             .map_err(|e| format!("objects[{i}].shape: {e}"))?;
                         Arc::new(Diamond::new(
                             p3(center), radius,
-                            DiamondParams { table_pct, crown_angle, pavilion_angle, oval_ratio, girdle_facets, girdle_pct, polish,
+                            DiamondParams { table_pct, crown_angle, pavilion_angle, oval_ratio, girdle_facets, girdle_pct,
                                              girdle_finish: parse_girdle_finish(girdle_finish.as_deref(), &format!("objects[{i}]"))? },
                             mat,
                         ))
                     }
-                    ShapeConfig::StepCut { center, length, width, table_pct, crown_angle, pavilion_angle, outline, points, corner_pct, corner_segs, oval_segs, pear, crown_steps, pavilion_steps, culet_pct, step_spread, chevrons, girdle_pct, polish } => {
+                    ShapeConfig::StepCut { center, length, width, table_pct, crown_angle, pavilion_angle, outline, points, corner_pct, corner_segs, oval_segs, pear, crown_steps, pavilion_steps, culet_pct, step_spread, chevrons, girdle_pct } => {
                         let ol = step_outline_name(outline.as_deref().unwrap_or("rect"), corner_pct, corner_segs, oval_segs, pear, points)
                             .map_err(|e| format!("objects[{i}].shape: {e}"))?;
                         let sc = StepCut::new(
                             p3(center), 0.5 * length, 0.5 * width,
-                            StepCutParams { table_pct, crown_angle, pavilion_angle, outline: ol, crown_steps, pavilion_steps, culet_pct, step_spread, chevrons, girdle_pct, polish },
+                            StepCutParams { table_pct, crown_angle, pavilion_angle, outline: ol, crown_steps, pavilion_steps, culet_pct, step_spread, chevrons, girdle_pct },
                             mat,
                         ).map_err(|e| format!("objects[{i}].shape: {e}"))?;
                         Arc::new(sc)

@@ -114,7 +114,6 @@ fn step_cut_preset(cut: &str, g: &GemConfig, crown_angle: f32, pavilion_angle: f
         table_pct: g.table_pct, crown_angle, pavilion_angle,
         outline, culet_pct, crown_steps, pavilion_steps, step_spread, chevrons: chev,
         girdle_pct: g.girdle_pct.unwrap_or(2.0),
-        polish:     g.polish,
     })
 }
 
@@ -195,7 +194,6 @@ pub(crate) fn build_gem(g: &GemConfig) -> Result<Arc<dyn Hittable>, String> {
         girdle_facets:  facets,
         girdle_finish:  finish,
         girdle_pct:     g.girdle_pct.unwrap_or(2.0),
-        polish:         g.polish,
     };
 
     // Cross-check the reported total depth against the facet heights (warning

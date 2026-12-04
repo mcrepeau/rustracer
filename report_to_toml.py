@@ -394,7 +394,6 @@ def render_toml(f, args):
     lines.append('color_grade     = "%s"' % f["color_grade"])
     lines.append('cut             = "%s"' % cut)
     lines.append('material        = "%s"' % material)
-    lines.append("polish          = 0.02                 # per-facet micro-tilt, radians (polish marks; 0 = optical-perfect)")
     surface_y = card_top + args.gap_mm * scale if args.chart else args.gap_mm * scale
     if args.chart:
         lines.append("center          = [0.0, %.5g, 0.0]   # resting surface: chart top y=%.6g + %.6g mm gap" % (surface_y, card_top, args.gap_mm))

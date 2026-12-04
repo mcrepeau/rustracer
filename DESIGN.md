@@ -131,8 +131,10 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   half-spaces for table/crown/pavilion/girdle-band planes, exact convex
   intersection, no mesh, no cracks. Step cuts (`src/step_cut.rs`) use the
   same approach from a girdle outline polygon.
-- `polish` (default 0.02 rad) perturbs each facet plane slightly: fake
-  polish marks that break perfect mirror bands. Honest about being cosmetic.
+- Facet normals are the geometric plane normals. The former `polish` option
+  tilted only shading normals, which made intersection geometry and refraction
+  disagree; it has been removed. A future polish model should use a rough
+  dielectric scattering model while preserving the report-derived macro cut.
 - `rest_on = "culet" | "table" | "pavilion" | "girdle"` places the stone on
   the surface plane deterministically (no physics): canonical tilt plus an
   exact support height — computed from the facet planes for brilliants

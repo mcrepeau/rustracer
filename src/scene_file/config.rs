@@ -203,8 +203,6 @@ pub enum ShapeConfig {
         /// Girdle band thickness as % of the girdle diameter (0 = knife edge).
         #[serde(default = "default_girdle_pct")]
         girdle_pct:     f32,
-        #[serde(default = "default_polish")]
-        polish:         f32,
         /// Girdle condition: "faceted" (wavy/alveola band), "polished"/"bruted" (smooth).
         #[serde(default)]
         girdle_finish: Option<String>,
@@ -260,8 +258,6 @@ pub enum ShapeConfig {
         /// Girdle band thickness as % of the width (0 = knife edge).
         #[serde(default = "default_girdle_pct")]
         girdle_pct:     f32,
-        #[serde(default = "default_polish")]
-        polish:         f32,
     },
     InfinitePlane {
         point:  [f32; 3],
@@ -550,9 +546,6 @@ pub struct GemConfig {
     /// Girdle band thickness as a percentage of the girdle diameter/width
     /// (GIA-style: thin ~1.5%, medium ~3%, thick ~5%).  Default 2%; 0 = knife edge.
     pub girdle_pct:      Option<f32>,
-    /// Per-facet micro-tilt in radians (polish marks); 0 = optical-perfect planes.
-    #[serde(default = "default_polish")]
-    pub polish:          f32,
     /// Girdle condition: "faceted" (distinct vertical facets on the band, the
     /// default look) or "polished"/"bruted" (smooth band, approximated by
     /// raising the outline to >= 64 facets).  Brilliant-family cuts only.
@@ -597,7 +590,6 @@ fn default_pavilion_angle()-> f32  { 40.75 }
 fn default_oval_ratio()    -> f32  { 1.0   }
 fn default_girdle_facets()  -> u32  { 16    }
 fn default_girdle_pct()     -> f32  { 2.0   }
-fn default_polish()         -> f32  { 0.02  }
 fn default_corner_pct()     -> f32  { 12.0  }
 fn default_corner_segs()    -> u32  { 4     }
 fn default_oval_segs()      -> u32  { 24    }

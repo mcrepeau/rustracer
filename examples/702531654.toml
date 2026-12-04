@@ -44,7 +44,6 @@ girdle_finish     = "faceted"              # girdle condition from the report (b
 color_grade     = "D"
 cut             = "brilliant"
 material        = "diamond"
-polish          = 0.02                 # per-facet micro-tilt, radians (polish marks; 0 = optical-perfect)
 center          = [0.0, 0.4675, 0.0]   # pavilion (1.72 mm) + girdle/2 (0.087 mm) + 0 mm gap above the floor
 scale_mm        = 0.258065               # mm -> scene units (stone length = 1)
 
