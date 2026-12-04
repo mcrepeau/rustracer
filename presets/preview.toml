@@ -5,6 +5,6 @@
 # Use final for shipping, reference for ground truth.
 # `denoise` needs the denoise feature (cargo build --release --features denoise);
 # without the feature this key is ignored and the render is raw.
-samples = 16
-spectral_bundles = 2
+samples = 32
+no_photon_map = true
 denoise = 0.6

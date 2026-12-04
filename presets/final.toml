@@ -9,8 +9,8 @@
 # for the same quality at ~10% less time if a render must be rushed.
 # `denoise` needs the denoise feature (cargo build --release --features denoise);
 # without the feature this key is ignored and the render is raw.
-samples = 128
-spectral_bundles = 4
-denoise = 0.8
+samples = 256
+spectral_bundles = 2
+denoise = 0.9
 firefly_clamp = 0
 tonemapper = "aces"   # deeper blacks + brighter glints than AgX for gem stills
