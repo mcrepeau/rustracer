@@ -8,11 +8,14 @@ where possible), and the rejected alternative.
 
 - Camera paths are path-traced with next-event estimation at every diffuse
   vertex. Direct-light strategies (area lights, BRDF sampling, sun cone, env
-  luminance CDF) are combined with a power heuristic (beta = 2) whose
-  denominator sums every strategy that could have sampled the direction, so
-  the MIS weights partition unity.
-- Caustics come from a photon map, injected only at diffuse surfaces after a
-  specular chain (so there is no double counting with NEE). See below.
+  luminance CDF) are combined with the power heuristic (beta = 2). Its
+  denominator sums the squared PDFs of the strategies that can sample the
+  direction. This is the MIS rule for the path-tracing strategies; photon-map
+  merging adds a separate, approximate caustic estimator (see below).
+- Caustics are estimated by a forward photon pass and merged at diffuse
+  surfaces. Source-matched path suppression is used to reduce overlap with
+  camera paths, but it is heuristic and does not make the combined estimator
+  a proven unbiased partition of path space.
 - **BDPT was implemented, measured, and removed** (PR #1): reflections
   looked exaggerated and non-physical on gem scenes, and A/B renders showed
   no benefit over PT+NEE+photon-map. VCM was rejected for the same reason —
@@ -69,24 +72,63 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
 
 ## Photon-map caustics (`src/photon.rs`)
 
-- Emission disk is sized to **caustic-caster bounds** (`Material::
-  casts_caustics()` gates shapes; lists/BVH union, transforms forward), not
-  to whole-scene bounds. Measured: a 30-unit floor disk in the bounds left
-  the 702531654 map with 32 photons out of 2M; caster bounds give 84k.
-- With an env map, each photon's direction is importance-sampled from the
-  env luminance CDF with unbiased L/p power (`PhotonMap::build_env`). The
-  earlier fixed-direction emitter landed *between* softboxes where the map
-  reads ~0.02 vs a ~558 peak.
-- Stored photon power is clamped to **32x the mean per-photon power**
-  (estimated by a small deterministic E[L/p] pre-pass for env emission).
-  Absolute clamps calibrated to the old scene-sized disk were ~1000x the
-  mean and produced single-photon spectral firefly dots at high spp.
-- Gather: Epanechnikov kd-tree with hemisphere filtering (opposite-normal
-  photons rejected). The radius stays fixed because the photon map is built
-  once; shrinking it without adding photons increases variance.
-- Scene knobs: `[caustics] gather_radius / num_photons`. Measured best for
-  the 0.23ct round brilliant at 512^2/256spp vs a 1000spp reference:
-  radius 0.03, 8M photons.
+- **Emission and normalization.** The photon disk is sized to caustic-caster
+  bounds (`Material::casts_caustics()`; wrappers forward bounds), falling back
+  to finite photon bounds when no caster is identified. This avoids spending
+  most emissions over empty floor area. Physical-sun photons travel along the
+  sun-disc center direction; their power uses the sun radiance integrated over
+  the same finite disc solid angle used by direct lighting. This preserves
+  integrated source power while approximating the disc's angular extent as a
+  point for caustic geometry. Environment photons sample the environment's
+  direction proposal and carry `L(direction) / pdf(direction)` power. The
+  proposal has support for radiance reconstructed by the bilinear environment
+  lookup, including energy blended across dark texels. Solid-background scenes
+  use the first configured quad light as the photon emitter.
+- **Deposits and gather.** A photon is stored at a diffuse surface only after
+  at least one specular/transmissive bounce and when the material can receive
+  caustics. A balanced kd-tree gathers deposits with an Epanechnikov kernel;
+  the kernel is normalized for the renderer's irradiance-to-radiance
+  convention, and opposite-hemisphere photon normals are rejected. The map is
+  built once and its gather radius stays fixed across camera samples.
+- **Overlap handling is a heuristic.** The camera path tracer can encounter
+  some of the same light paths represented by the map. At diffuse vertices,
+  the renderer adds a map estimate and marks the path as map-supported when
+  the local gather returns positive energy. Following specular chains can then
+  suppress matching source contributions from the environment, mapped quad,
+  or physical sun. The specular-sun NEE and its complementary path MIS weight
+  are gated together. This addresses known double-counting routes, but the
+  binary local-support test and finite stochastic map do not define an exact
+  path-space partition: a missing deposit can disable a path-tracing fallback,
+  and support near the gather boundary can change discontinuously. Treat the
+  combined result as a practical biased estimator, not a proof of unbiasedness.
+- **Controls.** Scene `[caustics]` exposes `enabled`, `num_photons`, and
+  `gather_radius`. More photons reduce sampling noise and can support a smaller
+  radius, at greater build time and memory cost. A smaller radius preserves
+  sharper spatial detail but is noisier/sparser at fixed photon count; a larger
+  radius smooths noise while blurring the caustic and increasing bandwidth
+  bias. Tune the pair together for the scene's world scale and target detail.
+  `photon_clamp` in renderer config/presets (default on) or CLI
+  `--no-photon-clamp` controls a separate max-channel storage clamp, capped at
+  32 times the estimated mean per-photon peak power. It reduces rare bright
+  deposits but biases their energy downward; disabling it preserves those
+  deposits with higher variance and possible bright speckles. The camera
+  `--firefly` clamp is independent and does not control photon storage.
+  `--no-photon-map` disables the map entirely, useful for diagnostic renders;
+  it also removes the map's caustic contribution and overlap suppression.
+- **Comparison status.** The `reference` preset is a raw, high-sample
+  comparison mode: it disables camera firefly clamping, photon-power clamping,
+  and denoising. It is still finite-sample path tracing plus a fixed-radius,
+  finite-photon map, so it is not ground truth. Compare fixed-seed variants
+  and inspect caustic energy, shape, and variance; do not interpret one noisy
+  render as a correctness oracle. Tests cover the physical-sun radiance to
+  irradiance conversion, environment proposal support at bilinear texel
+  boundaries, and a mapped physical-sun path that must not also receive the
+  specular-sun NEE contribution. They do not yet provide a broad rendered
+  regression baseline (see ROADMAP.md).
+- A prior scene-specific tuning comparison for a 0.23 ct round brilliant at
+  512²/256 spp favored radius 0.03 and 8M photons against a 1000 spp image.
+  Treat that as a starting point for that scene and setup, not a general
+  optimum.
 
 ## Fireflies and clamping
 
