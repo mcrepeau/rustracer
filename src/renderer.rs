@@ -24,6 +24,10 @@ pub(crate) fn sun_solid_angle() -> f32 {
     2.0 * std::f32::consts::PI * (1.0 - COS_SUN_MAX)
 }
 
+/// Small uniform-sphere component keeps the environment proposal nonzero
+/// wherever bilinear radiance filtering can return energy.
+const ENV_UNIFORM_MIX: f32 = 0.01;
+
 // ── Background ────────────────────────────────────────────────────────────────
 
 /// Equirectangular HDR environment map loaded from an EXR file.
@@ -129,11 +133,25 @@ impl EnvMapData {
 
 
     /// Importance-sample a world-space direction proportional to luminance × solid angle.
-    /// Returns (direction, solid-angle PDF).
+    /// A small uniform-sphere component guarantees support under bilinear lookup.
+    /// Returns (direction, full mixture solid-angle PDF).
     pub fn sample_dir(&self, rng: &mut impl rand::Rng) -> (Vec3, f32) {
         use std::f32::consts::PI;
         let w = self.image.width()  as usize;
         let h = self.image.height() as usize;
+
+        // The all-black map has no luminance proposal; use a pure uniform sphere.
+        if self.inv_total == 0.0 {
+            let dir = sample_uniform_sphere(rng);
+            return (dir, 1.0 / (4.0 * PI));
+        }
+
+        // Mix in uniform solid-angle sampling so filtered radiance near dark
+        // texels and sharp boundaries always has nonzero proposal probability.
+        if rng.gen::<f32>() < ENV_UNIFORM_MIX {
+            let dir = sample_uniform_sphere(rng);
+            return (dir, self.dir_pdf(dir));
+        }
 
         // Two-stage inversion: first pick a row, then a column within that row.
         let j = {
@@ -161,12 +179,15 @@ impl EnvMapData {
         let sin_t = theta.sin();
         let dir   = self.rot_y(Vec3::new(sin_t * phi.sin(), theta.cos(), sin_t * phi.cos()));
 
-        (dir, self.dir_pdf_at(i, j))
+        (dir, self.dir_pdf(dir))
     }
 
     /// Solid-angle PDF for a given world-space direction.
     pub fn dir_pdf(&self, dir: Vec3) -> f32 {
         use std::f32::consts::PI;
+        if self.inv_total == 0.0 {
+            return 1.0 / (4.0 * PI);
+        }
         let w = self.image.width()  as usize;
         let h = self.image.height() as usize;
         let d = self.unrot_y(dir.unit());
@@ -174,7 +195,8 @@ impl EnvMapData {
         let v = d.y.clamp(-1.0, 1.0).acos() / PI;
         let i = ((u * w as f32) as usize).min(w - 1);
         let j = ((v * h as f32) as usize).min(h - 1);
-        self.dir_pdf_at(i, j)
+        (1.0 - ENV_UNIFORM_MIX) * self.dir_pdf_at(i, j)
+            + ENV_UNIFORM_MIX / (4.0 * PI)
     }
 
     fn dir_pdf_at(&self, i: usize, j: usize) -> f32 {
@@ -191,6 +213,14 @@ impl EnvMapData {
         let texel_solid_angle = (2.0 * PI / w as f32) * (theta0.cos() - theta1.cos());
         lum * theta_center.sin() * self.inv_total / texel_solid_angle
     }
+}
+
+fn sample_uniform_sphere(rng: &mut impl rand::Rng) -> Vec3 {
+    use std::f32::consts::PI;
+    let y = 1.0 - 2.0 * rng.gen::<f32>();
+    let phi = 2.0 * PI * rng.gen::<f32>();
+    let radial = (1.0 - y * y).max(0.0).sqrt();
+    Vec3::new(radial * phi.sin(), y, radial * phi.cos())
 }
 
 #[derive(Clone)]
@@ -1038,5 +1068,49 @@ mod env_tests {
         let s = (3.0 * std::f32::consts::FRAC_PI_4).sin_cos();
         let b = env.sample(Vec3::new(s.0, 0.0, s.1));
         assert!((b.x - 1.0).abs() < 1e-6, "texel 3 centre should be 1.0, got {}", b.x);
+    }
+
+    #[test]
+    fn env_pdf_has_support_for_bilinear_radiance_across_black_texels() {
+        use rand::SeedableRng;
+
+        let mut img = Rgb32FImage::new(4, 2);
+        for j in 0..2u32 {
+            for i in 0..4u32 {
+                let v = if i == 2 { 1.0f32 } else { 0.0 };
+                img.put_pixel(i, j, Rgb([v, v, v]));
+            }
+        }
+        let env = EnvMapData::new(img);
+
+        // u=0.49 lies in black column 1 but bilinear reconstruction blends in
+        // texel 2, so its radiance is positive although the old texel PDF was 0.
+        let u = 0.49f32;
+        let v = 0.5f32;
+        let theta = std::f32::consts::PI * v;
+        let phi = 2.0 * std::f32::consts::PI * (u - 0.5);
+        let dir = Vec3::new(theta.sin() * phi.sin(), theta.cos(), theta.sin() * phi.cos());
+        assert!(env.sample(dir).luminance() > 0.0);
+        assert!(env.dir_pdf(dir) > 0.0, "filtered radiance must have proposal support");
+
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(0xE11);
+        for _ in 0..128 {
+            let (sampled, pdf) = env.sample_dir(&mut rng);
+            assert!(pdf > 0.0);
+            assert!((pdf - env.dir_pdf(sampled)).abs() <= 1e-6 * pdf.max(1.0));
+        }
+    }
+
+    #[test]
+    fn all_black_environment_uses_uniform_sphere_pdf() {
+        use rand::SeedableRng;
+
+        let env = EnvMapData::new(Rgb32FImage::new(4, 2));
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(0xB1AC);
+        let (dir, pdf) = env.sample_dir(&mut rng);
+        let uniform_pdf = 1.0 / (4.0 * std::f32::consts::PI);
+        assert!((dir.length() - 1.0).abs() < 1e-6);
+        assert!((pdf - uniform_pdf).abs() < 1e-7);
+        assert!((env.dir_pdf(dir) - uniform_pdf).abs() < 1e-7);
     }
 }
