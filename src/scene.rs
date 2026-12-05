@@ -3,7 +3,7 @@ use crate::animation::AnimationData;
 use crate::camera::SceneCameraParams;
 use crate::hittable::{Hittable, HittableList};
 use crate::photon::PhotonMap;
-use crate::renderer::Background;
+use crate::renderer::{Background, COS_SUN_MAX};
 use crate::vec3::{Color, Point3, Vec3};
 
 pub struct SceneData {
@@ -45,15 +45,22 @@ impl SceneData {
         let world = Arc::clone(&self.world);
         if let Background::Physical { sun_dir, .. } = &self.background {
             let sun_dir = *sun_dir;
-            let perp = if sun_dir.x.abs() < 0.9 {
-                Vec3::new(0.0, -sun_dir.z, sun_dir.y).unit()
-            } else {
-                Vec3::new(-sun_dir.z, 0.0, sun_dir.x).unit()
-            };
-            let power_dir = (sun_dir + perp * 0.04).unit();
-            let sun_color = self.background.eval(power_dir) * std::f32::consts::PI;
+            if sun_dir.y <= 0.0 {
+                // The physical sky's sun NEE is disabled below the horizon;
+                // do not build a photon map from a non-solar sky sample.
+                self.photon_map = None;
+                return;
+            }
+            // The path tracer models the sun as a finite uniform-radiance disc.
+            // Convert its center radiance to direct-normal irradiance so photon
+            // power matches the integral used by sun NEE: E = L * solid_angle.
+            // Photon directions still use the disc center, so this is a point-sun
+            // approximation for caustic geometry, with the correct integrated power.
+            let sun_radiance = self.background.eval(sun_dir);
+            let sun_solid_angle = 2.0 * std::f32::consts::PI * (1.0 - COS_SUN_MAX);
+            let sun_irradiance = sun_radiance * sun_solid_angle;
             self.photon_map = Some(Arc::new(
-                PhotonMap::build(world.as_ref(), sun_dir, sun_color, n, r, clamp_power)
+                PhotonMap::build(world.as_ref(), sun_dir, sun_irradiance, n, r, clamp_power)
             ));
         } else if let Some(em) = self.background.env() {
             // Env map is the only light source: emit photons with directions

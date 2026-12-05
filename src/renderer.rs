@@ -16,7 +16,7 @@ use rayon::prelude::*;
 
 const MAX_DEPTH:   i32 = 50;
 /// True solar angular radius ≈ 0.265° → cos(0.265° * π/180) ≈ 0.9999892.
-const COS_SUN_MAX: f32 = 0.9999892;
+pub(crate) const COS_SUN_MAX: f32 = 0.9999892;
 
 // ── Background ────────────────────────────────────────────────────────────────
 
@@ -395,7 +395,18 @@ fn env_pdf_value(dir: Vec3, background: &Background) -> f32 {
 /// are unaffected.  Sub-paths carry `spectral_weighted = true`, so they cannot
 /// re-split (recursion depth is bounded at 1) and their interior
 /// reflection/refraction decisions are sampled at their own wavelength.
+#[derive(Clone, Copy, Default)]
+struct CausticPathState {
+    diffuse_seen: bool,
+    specular_after_diffuse: bool,
+}
+
 pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMap>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng) -> Color {
+    ray_color_with_state(r, world, background, lights, bg_scale, photon_map, pm_scale,
+                         bundle_k, rng, CausticPathState::default())
+}
+
+fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMap>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng, mut caustic_path: CausticPathState) -> Color {
     let mut throughput           = Color::new(1.0, 1.0, 1.0);
     let mut color                = Color::default();
     let mut ray                  = *r;
@@ -414,7 +425,17 @@ pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights:
                 //   (1.0 if no specular sun NEE was done, else p_vndf/(p_vndf+p_sun)).
                 let sun_pdf = sun_pdf_value(ray.direction, background);
                 let env_pdf = env_pdf_value(ray.direction, background);
-                let emit_w  = if sun_pdf + env_pdf == 0.0 { 1.0 }
+                let sun_dir = match background {
+                    Background::Physical { sun_dir, .. } => Some(*sun_dir),
+                    _ => None,
+                };
+                let maps_this_miss = photon_map.is_some_and(|pm| {
+                    !pm.is_empty()
+                        && pm.maps_background(background.env().is_some(), sun_dir, COS_SUN_MAX, ray.direction)
+                });
+                let suppress_caustic_path = caustic_path.specular_after_diffuse && maps_this_miss;
+                let emit_w  = if suppress_caustic_path { 0.0 }
+                              else if sun_pdf + env_pdf == 0.0 { 1.0 }
                               else if prev_specular { prev_spec_sun_weight }
                               else                  { prev_mis_w_brdf };
                 // Primary (camera) rays see the visible backdrop of a split background;
@@ -439,13 +460,19 @@ pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights:
                 //          w_brdf = p_brdf² / (p_brdf² + Σ p_nee²) to avoid double-counting
                 //          while still capturing unsampled directions.
                 //   1.0  — no area lights in the scene (no NEE at all).
-                let emit_w = if prev_specular || lights.objects.is_empty() { 1.0 }
+                let suppress_caustic_path = caustic_path.specular_after_diffuse
+                    && photon_map.is_some_and(|pm| !pm.is_empty() && pm.maps_emitter_point(rec.p));
+                let emit_w = if suppress_caustic_path { 0.0 }
+                             else if prev_specular || lights.objects.is_empty() { 1.0 }
                              else { prev_mis_w_brdf };
                 color += throughput * rec.mat.emitted_at(rec.u, rec.v, rec.p, ray.wavelength, ray.spectral_weighted) * emit_w;
 
                 let Some(sr) = rec.mat.scatter(&ray, &rec, rng) else { break; };
 
                 if sr.skip_pdf {
+                    if caustic_path.diffuse_seen {
+                        caustic_path.specular_after_diffuse = true;
+                    }
                     // ── Specular sun NEE ─────────────────────────────────────────
                     // For smooth specular surfaces the BRDF-sampled ray almost never
                     // hits the tiny solar disc.  We importance-sample the sun directly,
@@ -495,8 +522,8 @@ pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights:
                                 // Hero sub-path: branch-sampled at λh, weight 1;
                                 // sr.attenuation already carries tint(λh).
                                 let mut sum = throughput * sr.attenuation
-                                    * ray_color(&sr.ray, world, background, lights, bg_scale,
-                                                photon_map, pm_scale, bundle_k, rng);
+                                    * ray_color_with_state(&sr.ray, world, background, lights, bg_scale,
+                                                           photon_map, pm_scale, bundle_k, rng, caustic_path);
                                 for i in 1..bundle_k {
                                     let lam    = shifted_lambdas(ray.wavelength, i, bundle_k);
                                     let ior_i  = cauchy_ior(lam, cb, cc);
@@ -510,8 +537,8 @@ pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights:
                                         sub.wavelength = lam;
                                         sub.spectral_weighted = true;
                                         sum += throughput * (t_i / t_h) * spectral_fire_rgb(lam)
-                                            * ray_color(&sub, world, background, lights, bg_scale,
-                                                        photon_map, pm_scale, bundle_k, rng);
+                                            * ray_color_with_state(&sub, world, background, lights, bg_scale,
+                                                                   photon_map, pm_scale, bundle_k, rng, caustic_path);
                                     }
                                 }
                                 color += sum / bundle_k as f32;
@@ -525,15 +552,24 @@ pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights:
                     prev_mis_w_brdf  = 1.0;
                 } else {
                     // Caustic injection: add photon-map irradiance at this diffuse
-                    // surface. The photon map stores only caustic paths (at least one
-                    // specular bounce), so there is no double-counting with NEE below.
-                    if let Some(pm) = photon_map {
-                        let irr = pm.irradiance_scaled(rec.p, rec.normal, pm_scale);
-                        if irr.x > 0.0 || irr.y > 0.0 || irr.z > 0.0 {
-                            let alb = rec.mat.albedo_hint(rec.u, rec.v, rec.p);
-                            color += throughput * alb * irr;
+                    // surface. The map stores paths with a prior specular bounce;
+                    // source-matched path-traced caustic emission is filtered below.
+                    let mut map_has_local_support = false;
+                    if rec.mat.can_receive_caustics() {
+                        if let Some(pm) = photon_map {
+                            let irr = pm.irradiance_scaled(rec.p, rec.normal, pm_scale);
+                            if irr.x > 0.0 || irr.y > 0.0 || irr.z > 0.0 {
+                                let alb = rec.mat.albedo_hint(rec.u, rec.v, rec.p);
+                                color += throughput * alb * irr;
+                                map_has_local_support = true;
+                            }
                         }
                     }
+                    // A new diffuse vertex starts a possible merge only when
+                    // this map has photons in the local gather disk. If it has
+                    // no support here, keep path tracing as the fallback.
+                    caustic_path.diffuse_seen = map_has_local_support;
+                    caustic_path.specular_after_diffuse = false;
 
                     // ── Direct lighting: explicit NEE with MIS power heuristic (β=2) ──
                     // w_nee = p_nee² / (p_nee² + p_brdf² + p_sun² + p_env²)

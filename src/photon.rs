@@ -19,6 +19,13 @@ struct KdPhoton {
 const DISK_R: f32 = 20.0;
 pub const PHOTON_MAX_DEPTH: i32 = 12;
 
+#[derive(Clone, Copy)]
+enum PhotonEmitter {
+    Sun(Vec3),
+    Environment,
+    Quad { origin: Point3, u: Vec3, v: Vec3 },
+}
+
 /// Balanced-kd-tree caustic photon map with surface-normal hemisphere filtering.
 ///
 /// Photons are emitted from a light source and stored only when they reach a
@@ -31,18 +38,22 @@ pub const PHOTON_MAX_DEPTH: i32 = 12;
 pub struct PhotonMap {
     nodes:     Vec<KdPhoton>,
     gather_r2: f32,
+    emitter:   PhotonEmitter,
     /// 2 / (π² R²) — Epanechnikov kernel normaliser pre-divided by π.
     norm:      f32,
 }
 
 impl PhotonMap {
+    pub fn is_empty(&self) -> bool { self.nodes.is_empty() }
+
     /// Trace `num_photons` from a directional disk facing `sun_dir` and build
-    /// the map. `sun_color` should be `background.eval(sun_dir) * PI`.
+    /// the map. `sun_irradiance` is the direct-normal irradiance represented by
+    /// the directional source; each photon receives `E * disk_area / N` power.
     /// Set `clamp_power` to false for an unclamped, higher-variance estimate.
     pub fn build(
         world:         &dyn Hittable,
         sun_dir:       Vec3,
-        sun_color:     Color,
+        sun_irradiance: Color,
         num_photons:   u32,
         gather_radius: f32,
         clamp_power:   bool,
@@ -78,7 +89,7 @@ impl PhotonMap {
             None => (sun_dir.unit() * 30.0, DISK_R), // only proxy geometry: old fallback
         };
         let disk_area   = PI * disk_r * disk_r;
-        let power       = sun_color * (disk_area / (num_photons as f32 * PI));
+        let power       = sun_irradiance * (disk_area / num_photons as f32);
         // Storage max-channel clamp proportional to the mean per-photon power: a
         // single photon may spike to 32x the mean, but never to an absolute value
         // that dwarfs the mean (with a caster-hugging disk the old fixed heuristic
@@ -100,7 +111,7 @@ impl PhotonMap {
 
         photons.shrink_to_fit();
         kd_build(&mut photons);
-        Self::from_nodes(photons, gather_radius)
+        Self::from_nodes(photons, gather_radius, PhotonEmitter::Sun(sun_dir.unit()))
     }
 
     /// Trace `num_photons` emitted from an environment map — each photon's
@@ -169,7 +180,7 @@ impl PhotonMap {
 
         photons.shrink_to_fit();
         kd_build(&mut photons);
-        Self::from_nodes(photons, gather_radius)
+        Self::from_nodes(photons, gather_radius, PhotonEmitter::Environment)
     }
 
     /// Trace `num_photons` emitted as a Lambertian source from a quad and build.
@@ -213,15 +224,52 @@ impl PhotonMap {
 
         photons.shrink_to_fit();
         kd_build(&mut photons);
-        Self::from_nodes(photons, gather_radius)
+        Self::from_nodes(photons, gather_radius, PhotonEmitter::Quad { origin: light_origin, u: light_u, v: light_v })
     }
 
-    fn from_nodes(nodes: Vec<KdPhoton>, gather_radius: f32) -> Self {
+    fn from_nodes(nodes: Vec<KdPhoton>, gather_radius: f32, emitter: PhotonEmitter) -> Self {
         Self {
             nodes,
             gather_r2: gather_radius * gather_radius,
+            emitter,
             norm:      2.0 / (PI * PI * gather_radius * gather_radius),
         }
+    }
+
+    /// Whether a background miss belongs to the light source represented by
+    /// this map. The caller supplies the same sun-disc threshold used by NEE.
+    pub fn maps_background(&self, has_environment: bool, sun_dir: Option<Vec3>, sun_cos_min: f32, dir: Vec3) -> bool {
+        match self.emitter {
+            PhotonEmitter::Sun(axis) => !has_environment
+                && sun_dir.is_some_and(|sun| axis.dot(sun.unit()) > 0.999999)
+                && axis.dot(dir.unit()) >= sun_cos_min,
+            PhotonEmitter::Environment => has_environment,
+            PhotonEmitter::Quad { .. } => false,
+        }
+    }
+
+    /// Whether an emissive surface hit is the quad used to emit this map.
+    pub fn maps_emitter_point(&self, p: Point3) -> bool {
+        let PhotonEmitter::Quad { origin, u, v } = self.emitter else { return false; };
+        let n = u.cross(v);
+        let n2 = n.length_squared();
+        if n2 <= 1e-20 { return false; }
+        let n_unit = n / n2.sqrt();
+        let q = p - origin;
+        let scale = (u.length() + v.length()).max(1.0);
+        let tol = 1e-5 * scale;
+        if q.dot(n_unit).abs() > tol { return false; }
+        let uu = u.dot(u);
+        let uv = u.dot(v);
+        let vv = v.dot(v);
+        let det = uu * vv - uv * uv;
+        if det <= 1e-20 { return false; }
+        let qu = q.dot(u);
+        let qv = q.dot(v);
+        let a = (qu * vv - qv * uv) / det;
+        let b = (qv * uu - qu * uv) / det;
+        let uv_tol = tol / u.length().min(v.length()).max(1e-6);
+        (-uv_tol..=1.0 + uv_tol).contains(&a) && (-uv_tol..=1.0 + uv_tol).contains(&b)
     }
 
     /// Epanechnikov-filtered irradiance at `pos` on a surface with outward
