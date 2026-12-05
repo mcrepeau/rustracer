@@ -673,8 +673,8 @@ pub fn render_aux_pass(
 ) -> (Vec<f32>, Vec<f32>) {
     let w       = width  as usize;
     let n       = w * height as usize;
-    let w_denom = (width  - 1).max(1) as f32;
-    let h_denom = (height - 1).max(1) as f32;
+    let w_denom = width.max(1) as f32;
+    let h_denom = height.max(1) as f32;
 
     let pairs: Vec<([f32; 3], [f32; 3])> = (0..n)
         .into_par_iter()
@@ -682,7 +682,8 @@ pub fn render_aux_pass(
             let row   = i / w;
             let col   = i % w;
             let mut rng = SmallRng::seed_from_u64(i as u64 ^ 0x9E3779B97F4A7C15);
-            // Pixel centre — no jitter — keeps albedo/normal clean.
+            // Pixel centre in the same [0, 1) image domain as render_tiles.
+            // Matching the main pass keeps OIDN's auxiliary features aligned.
             let u = (col as f32 + 0.5) / w_denom;
             let v = ((height - 1 - row as u32) as f32 + 0.5) / h_denom;
             let ray = camera.get_ray(u, v, &mut rng);
