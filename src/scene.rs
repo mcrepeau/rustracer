@@ -3,8 +3,13 @@ use crate::animation::AnimationData;
 use crate::camera::SceneCameraParams;
 use crate::hittable::{Hittable, HittableList};
 use crate::photon::PhotonMap;
-use crate::renderer::{Background, COS_SUN_MAX};
+use crate::renderer::{Background, sun_solid_angle};
 use crate::vec3::{Color, Point3, Vec3};
+
+#[inline]
+fn physical_sun_irradiance(radiance: Color) -> Color {
+    radiance * sun_solid_angle()
+}
 
 pub struct SceneData {
     pub world:          Arc<dyn Hittable>,
@@ -57,8 +62,7 @@ impl SceneData {
             // Photon directions still use the disc center, so this is a point-sun
             // approximation for caustic geometry, with the correct integrated power.
             let sun_radiance = self.background.eval(sun_dir);
-            let sun_solid_angle = 2.0 * std::f32::consts::PI * (1.0 - COS_SUN_MAX);
-            let sun_irradiance = sun_radiance * sun_solid_angle;
+            let sun_irradiance = physical_sun_irradiance(sun_radiance);
             self.photon_map = Some(Arc::new(
                 PhotonMap::build(world.as_ref(), sun_dir, sun_irradiance, n, r, clamp_power)
             ));
@@ -76,5 +80,22 @@ impl SceneData {
                 PhotonMap::build_from_quad(world.as_ref(), origin, u, v, color, n, r, clamp_power)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solar_disc_power_is_radiance_integrated_over_its_solid_angle() {
+        let omega = sun_solid_angle();
+        assert!((omega - 6.77858e-5).abs() < 2.0e-10, "unexpected solar-disc solid angle: {omega}");
+
+        let radiance = Color::new(2.0, 4.0, 8.0);
+        let irradiance = physical_sun_irradiance(radiance);
+        assert!((irradiance.x - 1.355716e-4).abs() < 1.0e-9, "red: {irradiance:?}");
+        assert!((irradiance.y - 2.711432e-4).abs() < 2.0e-9, "green: {irradiance:?}");
+        assert!((irradiance.z - 5.422862e-4).abs() < 4.0e-9, "blue: {irradiance:?}");
     }
 }

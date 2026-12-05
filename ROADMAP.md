@@ -165,3 +165,26 @@ measurement in DESIGN.md ("k-wavelength spectral bundles"). Summary:
   spectral HDRI with narrow light sources would restore the bundle's win).
 - Photon tracing stays single-wavelength (independent per photon); the
   camera-path split does not touch the photon pass.
+
+## 7. Investigate stochastic progressive photon mapping for caustics (deferred)
+
+**Goal.** Reduce the fixed-radius smoothing bias in the caustic estimate while
+retaining photon mapping's efficiency on gem-generated caustics.
+
+**Potential approach.** Prototype stochastic progressive photon mapping
+(SPPM) for caustics only. Accumulate photon statistics across passes while
+shrinking each visible point's gather radius; use SPPM rather than basic PPM
+because this renderer samples pixel footprints and supports depth of field.
+Keep path tracing and NEE for the remaining transport.
+
+**Questions to resolve first.** Define how the caustic photon estimator
+combines with path-traced specular-to-light paths; preserve camera sampling
+and spectral-bundle behavior; choose a radius update schedule and a useful
+stopping condition. Photon power clamping and source normalization remain
+separate bias/energy questions, so PPM should not be treated as fixing them.
+
+**Evaluation.** Compare against the current fixed-radius map on a small
+reference scene and the certificate gem scene. Track caustic energy and
+spatial sharpness over equal-time passes, and verify that the estimate
+converges as more photon batches are accumulated before considering a default
+change.

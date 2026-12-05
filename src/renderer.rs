@@ -18,6 +18,12 @@ const MAX_DEPTH:   i32 = 50;
 /// True solar angular radius ≈ 0.265° → cos(0.265° * π/180) ≈ 0.9999892.
 pub(crate) const COS_SUN_MAX: f32 = 0.9999892;
 
+/// Solid angle of the modeled uniform-radiance solar disc.
+#[inline]
+pub(crate) fn sun_solid_angle() -> f32 {
+    2.0 * std::f32::consts::PI * (1.0 - COS_SUN_MAX)
+}
+
 // ── Background ────────────────────────────────────────────────────────────────
 
 /// Equirectangular HDR environment map loaded from an EXR file.
@@ -346,10 +352,9 @@ fn preetham_sky(dir: Vec3, sun_dir: Vec3, turbidity: f32) -> Color {
 /// Uniform solid-angle PDF for the solar disc cone; returns 0 outside the disc.
 /// The disc half-angle matches the `cos_gamma > COS_SUN_MAX` (0.9999892) threshold in preetham_sky.
 fn sun_pdf_value(dir: Vec3, background: &Background) -> f32 {
-    use std::f32::consts::PI;
     if let Background::Physical { sun_dir, .. } = background {
         if sun_dir.y > 0.0 && dir.unit().dot(sun_dir.unit()) > COS_SUN_MAX {
-            return 1.0 / (2.0 * PI * (1.0 - COS_SUN_MAX));
+            return 1.0 / sun_solid_angle();
         }
     }
     0.0
@@ -371,6 +376,25 @@ fn sample_sun_cone(axis: Vec3, cos_theta_max: f32, rng: &mut impl Rng) -> Vec3 {
 
 fn env_pdf_value(dir: Vec3, background: &Background) -> f32 {
     if let Some(em) = background.env() { em.dir_pdf(dir) } else { 0.0 }
+}
+
+#[inline]
+fn sun_nee_enabled_after_caustic_merge(caustic_path: CausticPathState, map_covers_sun: bool) -> bool {
+    !(caustic_path.specular_after_diffuse && map_covers_sun)
+}
+
+#[cfg(test)]
+mod caustic_sun_nee_tests {
+    use super::*;
+
+    #[test]
+    fn mapped_caustic_path_disables_sun_nee_only_after_supported_diffuse_hit() {
+        let merged_path = CausticPathState { diffuse_seen: true, specular_after_diffuse: true };
+        let ordinary_path = CausticPathState::default();
+        assert!(!sun_nee_enabled_after_caustic_merge(merged_path, true));
+        assert!(sun_nee_enabled_after_caustic_merge(merged_path, false));
+        assert!(sun_nee_enabled_after_caustic_merge(ordinary_path, true));
+    }
 }
 
 // ── Path tracer ───────────────────────────────────────────────────────────────
@@ -480,9 +504,13 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     // the NEE contribution and the continuing BRDF-sample path.
                     prev_spec_sun_weight = 1.0; // reset; updated below if NEE fires
                     if let Background::Physical { sun_dir, .. } = background {
-                        if sun_dir.y > 0.0 {
-                            use std::f32::consts::PI;
-                            let p_sun      = 1.0 / (2.0 * PI * (1.0 - COS_SUN_MAX));
+                        let map_covers_sun = photon_map.is_some_and(|pm| {
+                            !pm.is_empty()
+                                && pm.maps_background(false, Some(*sun_dir), COS_SUN_MAX, *sun_dir)
+                        });
+                        let sun_nee_enabled = sun_nee_enabled_after_caustic_merge(caustic_path, map_covers_sun);
+                        if sun_dir.y > 0.0 && sun_nee_enabled {
+                            let p_sun      = 1.0 / sun_solid_angle();
                             let sun_u      = sun_dir.unit();
                             let sun_sample = sample_sun_cone(sun_u, COS_SUN_MAX, rng);
                             let sun_shadow = Ray::new_at_time(rec.p, sun_sample, ray.time);
@@ -603,7 +631,6 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     // correctly occludes finite geometry between the surface and sky.
                     if let Background::Physical { sun_dir, .. } = background {
                         if sun_dir.y > 0.0 {
-                            use std::f32::consts::PI;
                             let sun_u      = sun_dir.unit();
                             let sun_sample = sample_sun_cone(sun_u, COS_SUN_MAX, rng);
                             let sun_shadow = Ray::new_at_time(rec.p, sun_sample, ray.time);
@@ -611,7 +638,7 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                             if tr > 0.0 {
                                 let brdf = rec.mat.scattering_pdf(&ray, &rec, &sun_shadow);
                                 if brdf > 0.0 {
-                                    let sun_pdf   = 1.0 / (2.0 * PI * (1.0 - COS_SUN_MAX));
+                                    let sun_pdf   = 1.0 / sun_solid_angle();
                                     let sun_color = background.eval(sun_sample);
                                     let area_pdf  = if lights.objects.is_empty() { 0.0 }
                                                     else { lights.pdf_value(rec.p, sun_sample, ray.time) };
