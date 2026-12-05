@@ -416,14 +416,132 @@ fn sun_nee_enabled_after_caustic_merge(caustic_path: CausticPathState, map_cover
 #[cfg(test)]
 mod caustic_sun_nee_tests {
     use super::*;
+    use crate::aabb::Aabb;
+    use crate::hittable::{HitRecord, Hittable, Material, ScatterRecord};
+    use crate::photon::PhotonMap;
+    use crate::ray::Ray;
+    use rand::RngCore;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ScriptWorld {
+        diffuse: TestDiffuse,
+        specular: TestSpecular,
+    }
+
+    impl Hittable for ScriptWorld {
+        fn hit(&self, ray: &Ray, _t_min: f32, _t_max: f32) -> Option<HitRecord<'_>> {
+            if ray.origin.z < -1.0 {
+                Some(HitRecord::new(
+                    Vec3::new(0.0, 0.0, 0.0), 1.0, &self.diffuse, ray, Vec3::new(0.0, 0.0, -1.0),
+                ))
+            } else if ray.origin.y < 0.5 {
+                Some(HitRecord::new(
+                    Vec3::new(0.0, 1.0, 0.0), 1.0, &self.specular, ray, Vec3::new(0.0, 0.0, 1.0),
+                ))
+            } else {
+                None
+            }
+        }
+
+        fn bounding_box(&self) -> Option<Aabb> {
+            Some(Aabb::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 2.0, 1.0)))
+        }
+
+        fn transmittance(&self, _ray: &Ray, _t_min: f32, _t_max: f32) -> f32 { 1.0 }
+    }
+
+    struct TestDiffuse;
+
+    impl Material for TestDiffuse {
+        fn scatter(&self, _ray: &Ray, rec: &HitRecord<'_>, _rng: &mut dyn RngCore) -> Option<ScatterRecord> {
+            Some(ScatterRecord {
+                attenuation: Color::new(0.5, 0.5, 0.5),
+                ray: Ray::scatter_from(rec.p, rec.normal, _ray),
+                skip_pdf: false,
+            })
+        }
+
+        fn scattering_pdf(&self, _ray: &Ray, _rec: &HitRecord<'_>, scattered: &Ray) -> f32 {
+            // Disable direct-sun NEE at this receiver; only its photon-map
+            // caustic injection is under test. The direct-sun sample points up;
+            // the sampled diffuse continuation lies in the receiver hemisphere.
+            if scattered.direction.y > 0.99 {
+                0.0
+            } else {
+                1.0 / std::f32::consts::PI
+            }
+        }
+
+        fn albedo_hint(&self, _u: f32, _v: f32, _p: Vec3) -> Color { Color::new(0.5, 0.5, 0.5) }
+        fn can_receive_caustics(&self) -> bool { true }
+    }
+
+    struct TestSpecular {
+        sun_nee_evaluations: AtomicUsize,
+    }
+
+    impl Material for TestSpecular {
+        fn scatter(&self, ray: &Ray, rec: &HitRecord<'_>, _rng: &mut dyn RngCore) -> Option<ScatterRecord> {
+            Some(ScatterRecord {
+                attenuation: Color::new(1.0, 1.0, 1.0),
+                ray: Ray::scatter_from(rec.p, Vec3::new(0.0, 1.0, 0.0), ray),
+                skip_pdf: true,
+            })
+        }
+
+        fn specular_brdf_cos(&self, _ray: &Ray, _rec: &HitRecord<'_>, _wi: Vec3) -> Color {
+            self.sun_nee_evaluations.fetch_add(1, Ordering::Relaxed);
+            Color::new(1.0, 1.0, 1.0)
+        }
+
+        fn specular_sampling_pdf(&self, _ray: &Ray, _rec: &HitRecord<'_>, _wi: Vec3) -> f32 { 1.0 }
+    }
+
+    fn scripted_world() -> ScriptWorld {
+        ScriptWorld {
+            diffuse: TestDiffuse,
+            specular: TestSpecular { sun_nee_evaluations: AtomicUsize::new(0) },
+        }
+    }
+
+    fn camera_ray() -> Ray {
+        Ray::new(Vec3::new(0.0, 0.0, -3.0), Vec3::new(0.0, 0.0, 1.0))
+    }
 
     #[test]
-    fn mapped_caustic_path_disables_sun_nee_only_after_supported_diffuse_hit() {
-        let merged_path = CausticPathState { diffuse_seen: true, specular_after_diffuse: true };
-        let ordinary_path = CausticPathState::default();
-        assert!(!sun_nee_enabled_after_caustic_merge(merged_path, true));
-        assert!(sun_nee_enabled_after_caustic_merge(merged_path, false));
-        assert!(sun_nee_enabled_after_caustic_merge(ordinary_path, true));
+    fn mapped_caustic_path_counts_map_and_skips_sun_nee_and_terminal_sun() {
+        let world = scripted_world();
+        let sun_dir = Vec3::new(0.0, 1.0, 0.0);
+        let background = Background::Physical { sun_dir, turbidity: 4.5 };
+        let lights = HittableList::new();
+        let map = PhotonMap::single_sun_photon_for_test(
+            Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0),
+            Color::new(2.0, 2.0, 2.0), 0.5, sun_dir,
+        );
+        let mut rng = SmallRng::seed_from_u64(7);
+        let result = ray_color(&camera_ray(), &world, &background, &lights, 1.0, Some(&map), 1.0, 1, &mut rng);
+
+        let expected = map.irradiance_scaled(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), 1.0)
+            * Color::new(0.5, 0.5, 0.5);
+        assert_eq!(world.specular.sun_nee_evaluations.load(Ordering::Relaxed), 0,
+                   "sun NEE duplicated a caustic already injected by the map");
+        for (actual, expected) in [(result.x, expected.x), (result.y, expected.y), (result.z, expected.z)] {
+            assert!((actual - expected).abs() < 1e-6,
+                    "expected only the photon-map caustic (terminal sun path should be suppressed): {result:?} vs {expected:?}");
+        }
+    }
+
+    #[test]
+    fn unsupported_diffuse_point_keeps_specular_sun_nee_enabled() {
+        let world = scripted_world();
+        let background = Background::Physical { sun_dir: Vec3::new(0.0, 1.0, 0.0), turbidity: 4.5 };
+        let lights = HittableList::new();
+        let mut rng = SmallRng::seed_from_u64(7);
+        let result = ray_color(&camera_ray(), &world, &background, &lights, 1.0, None, 1.0, 1, &mut rng);
+
+        assert_eq!(world.specular.sun_nee_evaluations.load(Ordering::Relaxed), 1,
+                   "without map support, path tracing must retain its sun NEE fallback");
+        assert!(result.x > 0.0 || result.y > 0.0 || result.z > 0.0);
     }
 }
 

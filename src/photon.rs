@@ -46,6 +46,18 @@ pub struct PhotonMap {
 impl PhotonMap {
     pub fn is_empty(&self) -> bool { self.nodes.is_empty() }
 
+    #[cfg(test)]
+    pub(crate) fn single_sun_photon_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32, sun_dir: Vec3) -> Self {
+        let mut nodes = vec![KdPhoton {
+            pos: [pos.x, pos.y, pos.z],
+            power: [power.x, power.y, power.z],
+            nor: [normal.x, normal.y, normal.z],
+            axis: 0,
+        }];
+        kd_build(&mut nodes);
+        Self::from_nodes(nodes, gather_radius, PhotonEmitter::Sun(sun_dir.unit()))
+    }
+
     /// Trace `num_photons` from a directional disk facing `sun_dir` and build
     /// the map. `sun_irradiance` is the direct-normal irradiance represented by
     /// the directional source; each photon receives `E * disk_area / N` power.
