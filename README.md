@@ -56,7 +56,6 @@ width = 960
 height = 600
 output = "out.png"
 scene = "scenes/702531654.toml"
-frames = 1
 spin = 0.0
 tonemapper = "agx"       # agx | aces
 ```
@@ -92,7 +91,8 @@ the scene content, the other the camera and the compute, so they never mix.
 --output <path>      output PNG path, or a directory in animation mode (default: auto-generated)
 --tonemapper <name>  agx or aces (default: agx)
 --adaptive           adaptive sampling: run until the convergence target is reached
---frames <n>         render only the first N frames of a scene animation; 1 = single still (default: all)
+--animate            render the scene's animation; still renders are the default
+--frames <n>         with --animate, cap the animation to its first N frames
 --spin <deg>         override every [[gems]] spin; render one crisp still per angle
 --denoise [strength] run OIDN after render; optional blend in [0.0, 1.0] (default: 1.0; requires the denoise feature)
 --spectral-bundles <k> k-wavelength spectral bundles per dispersive path, 1-8 (default: 1 = classic hero wavelength; the first dispersive refraction splits into k per-wavelength sub-paths)
@@ -151,8 +151,9 @@ scenes render unchanged unless you ask for them. Note: do not open the aperture 
 "background bokeh" on gem shots — the stone's refracted interior is a virtual image
 far behind the focal plane, so any lens blur that softens the backdrop also softens
 the reflections inside the gem (measured: aperture 0.09 costs ~13% of the stone's
-edge sharpness while the textureless grey sweep gains nothing). Note: add `--frames 1` for a single still —
-without it the scene's `[animation.orbit]` renders the camera turntable into a directory.
+edge sharpness while the textureless grey sweep gains nothing). Scenes may include
+an `[animation.orbit]` for turntables, but it only runs when you pass `--animate`.
+Use `--frames N` with `--animate` to render only the first N frames.
 
 ## Controls
 
@@ -350,7 +351,7 @@ with caustics on (photon map: 2,000,000 photons with a tight gather radius, so t
 ready-to-render `[animation]` / `[animation.orbit]` block derived from the fixed camera offset around the stone centre
 (look_at = stone centre, look_from = look_at + [2.5840, 2.1961, -4.5380],
 vfov 20 deg), so every stone gets identical framing and frame 0 of the turntable is
-exactly the still shot (full 360-degree orbit, 96 frames at 24 fps). Overrides: `--material`,
+exactly the still shot (full 360-degree orbit, 96 frames at 24 fps; opt in with `--animate`). Overrides: `--material`,
 `--cut`, `--gap-mm`, `--no-chart`, `--lights`, `--no-caustics`, `--no-animation`. Unparseable fields produce warnings,
 never a broken file.
 

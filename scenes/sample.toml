@@ -192,8 +192,8 @@ color  = [6.0, 6.0, 6.0]
 # look_at   = [0.0, 1.0, 0.0]
 # vfov / aperture / focus_dist    # optional per-keyframe overrides
 #
-# Render:  cargo run --release -- --render --scene scenes/sample.toml --preset final \
+# Render animation: cargo run --release -- --render --scene scenes/sample.toml --animate --preset final \
 #              --width 1280 --height 720 --output frames
-# Stills: add --frames 1 (then --output is a single file, not a directory).
+# Stills: the default; omit --animate (then --output is a single file, not a directory).
 # The BVH and photon map are built once and reused across frames; each frame
 # motion-blurs over its own 1/fps time slice.

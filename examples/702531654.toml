@@ -7,8 +7,8 @@
 # Lighting: assets/studio_small_09_8k.hdr only;
 # caustics on. Interactive view:  cargo run --release -- --scene scenes/702531654.toml
 # Render still:     --render --preset final --width 480 --height 300 --output out.png
-# Render turntable: --render --preset final --width 1280 --height 720 --output frames
-#                   (the [animation.orbit] block at the bottom frames the stone automatically)
+# Render turntable: --render --animate --preset final --width 1280 --height 720 --output frames
+#                   (opt in to the [animation.orbit] with --animate)
 # Gem-spin still series:  py spin_stills.py <this file>   (one crisp still per --spin <deg>, no blur)
 
 name = "LG702531654 ROUND BRILLIANT"

@@ -9,7 +9,7 @@
 #
 # Build:  docker build -t rustracer:worker .
 # Run:    docker run --rm rustracer:worker --render --scene scenes/sample.toml \
-#           --preset preview --frames 1 --output /work/out.png
+#           --preset preview --output /work/out.png
 #
 # Everything git-tracked ships inside the image: scenes, the 8k studio HDR
 # env map, presets, scripts, examples (.dockerignore mirrors .gitignore).

@@ -76,7 +76,7 @@ def main():
         png = os.path.join(out, "gem_%04d.png" % i)
         cmd = [exe, "--render", "--scene", args.scene, "--spin", "%.6f" % (i * step),
                "--preset", args.preset, "--width", str(args.width), "--height", str(args.height),
-               "--frames", "1", "--output", png]
+               "--output", png]
         if args.config:
             cmd += ["--config", args.config]
         if args.samples:

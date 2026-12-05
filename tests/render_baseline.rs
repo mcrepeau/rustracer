@@ -90,7 +90,6 @@ fn render_to_png() -> Vec<u8> {
         .args([
             "--render",
             "--scene", SCENE,
-            "--frames", "1",
             "--width", &WIDTH.to_string(),
             "--height", &HEIGHT.to_string(),
             "--samples", &SAMPLES.to_string(),

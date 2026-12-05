@@ -156,6 +156,7 @@ pub(crate) struct RenderArgs {
     pub(crate) min_samples:      u32,
     pub(crate) no_photon_map:    bool,
     pub(crate) photon_clamp:     bool,
+    pub(crate) animate:          bool,
     pub(crate) frames:          Option<u32>,
     pub(crate) spin:            Option<f32>,
     pub(crate) spectral_bundles: u32,
@@ -184,6 +185,7 @@ impl Default for RenderArgs {
             min_samples:     128,
             no_photon_map:   false,
             photon_clamp:    true,
+            animate:         false,
             frames:          None,
             spin:            None,
             spectral_bundles: 1,
@@ -239,7 +241,8 @@ fn print_help() {
     println!("  --output <path>      Output PNG path (default: auto-generated)");
     println!("  --tonemapper <name>  agx or aces             (default: agx)");
     println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
-    println!("  --frames <n>         Render only the first N frames of a scene animation; 1 = single still (default: all)");
+    println!("  --animate            Render the scene animation (stills are the default)");
+    println!("  --frames <n>         With --animate, cap the animation to its first N frames");
     println!("  --spin <deg>         Override every [[gems]] spin; render one crisp still per angle");
     #[cfg(feature = "denoise")]
     println!("  --denoise [strength] Run OIDN after render; optional strength in [0.0, 1.0] (default: 1.0)");
@@ -313,6 +316,7 @@ fn parse_render_args() -> Result<RenderArgs, String> {
                 .map_err(|e| format!("--min-samples: {e}"))?,
             "--no-photon-map" => r.no_photon_map = true,
             "--no-photon-clamp" => r.photon_clamp = false,
+            "--animate"       => r.animate = true,
             "--spectral-bundles" => r.spectral_bundles = val!().parse::<u32>()
                 .map_err(|e| format!("--spectral-bundles: {e}"))?.clamp(1, 8),
             "--seed"          => r.seed = val!().parse::<u64>()
@@ -363,13 +367,21 @@ fn run_render(args: RenderArgs) {
     let aspect      = args.width as f32 / args.height as f32;
     let slug        = scene.name.to_lowercase().replace(' ', "_");
 
-    // Take animation out of the scene (if present) so we own it independently.
-    let animation   = scene.animation.take();
-    let total_frames = animation.as_ref().map_or(1u32, |a| a.total_frames().max(1));
-    // --frames N caps the frame count; --frames 1 renders a plain single still
-    // (--output is then a file path, not a directory).
-    let total_frames = args.frames.map_or(total_frames, |n| n.min(total_frames).max(1));
-    let is_anim      = animation.is_some() && total_frames > 1;
+    // Scene animations are opt-in so ordinary still renders use the authored
+    // camera. --frames only limits an animation explicitly enabled by --animate.
+    if args.frames.is_some() && !args.animate {
+        eprintln!("Error: --frames requires --animate");
+        std::process::exit(1);
+    }
+    let scene_animation = scene.animation.take();
+    if args.animate && scene_animation.is_none() {
+        eprintln!("Error: --animate requires a scene with an [animation] block");
+        std::process::exit(1);
+    }
+    let animation = if args.animate { scene_animation } else { None };
+    let scene_frames = animation.as_ref().map_or(1u32, |a| a.total_frames().max(1));
+    let total_frames = args.frames.map_or(scene_frames, |n| n.min(scene_frames).max(1));
+    let is_anim = args.animate && animation.is_some();
 
     // ── One-time header ───────────────────────────────────────────────────────
     let tm_name = if args.tonemapper == ToneMapper::AgX { "AgX" } else { "ACES" };
