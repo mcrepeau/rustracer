@@ -21,7 +21,7 @@ use crate::material::{
 use crate::plane::InfinitePlane;
 use crate::quad::{make_box, Quad};
 use crate::renderer::{Background, EnvMapData};
-use crate::scene::SceneData;
+use crate::scene::{CausticQuad, SceneData};
 use crate::sphere::Sphere;
 use crate::step_cut::{StepCut, StepCutParams};
 use crate::perlin::Perlin;
@@ -272,7 +272,19 @@ pub(crate) fn build(file: SceneFile, base: &std::path::Path) -> Result<SceneData
         cam_init,
         max_samples:   file.max_samples,
         enable_caustics,
-        caustic_quad:          file.lights.first().map(|lc| (p3(lc.corner), v3(lc.u), v3(lc.v), col(lc.color))),
+        caustic_quads: file.lights.iter().enumerate().map(|(source_index, lc)| {
+            let color = match lc.temp_k {
+                Some(temp_k) => BlackbodyLight::new(temp_k, lc.intensity.unwrap_or(1.0)).average_color(),
+                None => col(lc.color),
+            };
+            CausticQuad {
+                source_index,
+                origin: p3(lc.corner),
+                u: v3(lc.u),
+                v: v3(lc.v),
+                color,
+            }
+        }).collect(),
         caustic_gather_radius,
         caustic_num_photons,
         photon_map:    None,

@@ -5,7 +5,7 @@ use crate::hittable::{Hittable, HittableList};
 use crate::material::{clear_pearl_sun_dir, fresnel_dielectric, set_pearl_sun_dir};
 use crate::spectrum::{cauchy_ior, spectral_fire_rgb, shifted_lambdas};
 use crate::pdf::{CosinePdf, HittablePdf, Pdf};
-use crate::photon::PhotonMap;
+use crate::photon::{PhotonMaps, PhotonSourceId};
 use crate::ray::Ray;
 use crate::vec3::{Color, Vec3};
 use rand::Rng;
@@ -409,8 +409,12 @@ fn env_pdf_value(dir: Vec3, background: &Background) -> f32 {
 }
 
 #[inline]
-fn sun_nee_enabled_after_caustic_merge(caustic_path: CausticPathState, map_covers_sun: bool) -> bool {
-    !(caustic_path.specular_after_diffuse && map_covers_sun)
+fn source_is_map_owned(caustic_path: &CausticPathState, source: PhotonSourceId) -> bool {
+    caustic_path.specular_after_diffuse && caustic_path.supports(source)
+}
+
+fn sun_nee_enabled_after_caustic_merge(caustic_path: &CausticPathState, map_covers_sun: bool) -> bool {
+    !(source_is_map_owned(caustic_path, PhotonSourceId::Sun) && map_covers_sun)
 }
 
 #[cfg(test)]
@@ -418,7 +422,7 @@ mod caustic_sun_nee_tests {
     use super::*;
     use crate::aabb::Aabb;
     use crate::hittable::{HitRecord, Hittable, Material, ScatterRecord};
-    use crate::photon::PhotonMap;
+    use crate::photon::{PhotonMap, PhotonMaps};
     use crate::ray::Ray;
     use rand::RngCore;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -518,11 +522,11 @@ mod caustic_sun_nee_tests {
             Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0),
             Color::new(2.0, 2.0, 2.0), 0.5, sun_dir,
         );
-        let mut rng = SmallRng::seed_from_u64(7);
-        let result = ray_color(&camera_ray(), &world, &background, &lights, 1.0, Some(&map), 1.0, 1, &mut rng);
-
         let expected = map.irradiance_scaled(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), 1.0)
             * Color::new(0.5, 0.5, 0.5);
+        let maps = PhotonMaps::new(vec![map]);
+        let mut rng = SmallRng::seed_from_u64(7);
+        let result = ray_color(&camera_ray(), &world, &background, &lights, 1.0, Some(&maps), 1.0, 1, &mut rng);
         assert_eq!(world.specular.sun_nee_evaluations.load(Ordering::Relaxed), 0,
                    "sun NEE duplicated a caustic already injected by the map");
         for (actual, expected) in [(result.x, expected.x), (result.y, expected.y), (result.z, expected.z)] {
@@ -542,6 +546,20 @@ mod caustic_sun_nee_tests {
         assert_eq!(world.specular.sun_nee_evaluations.load(Ordering::Relaxed), 1,
                    "without map support, path tracing must retain its sun NEE fallback");
         assert!(result.x > 0.0 || result.y > 0.0 || result.z > 0.0);
+    }
+
+    #[test]
+    fn caustic_ownership_is_limited_to_sources_with_local_map_support() {
+        let path = CausticPathState {
+            specular_after_diffuse: true,
+            supported_mask: PhotonSourceId::AreaLight(1).inline_bit().unwrap(),
+            overflow_sources: Vec::new(),
+        };
+        assert!(source_is_map_owned(&path, PhotonSourceId::AreaLight(1)));
+        assert!(!source_is_map_owned(&path, PhotonSourceId::AreaLight(0)));
+        assert!(!source_is_map_owned(&path, PhotonSourceId::Environment));
+        assert!(sun_nee_enabled_after_caustic_merge(&path, true),
+                "sun NEE should remain enabled when only an area-light map supports the point");
     }
 }
 
@@ -567,18 +585,43 @@ mod caustic_sun_nee_tests {
 /// are unaffected.  Sub-paths carry `spectral_weighted = true`, so they cannot
 /// re-split (recursion depth is bounded at 1) and their interior
 /// reflection/refraction decisions are sampled at their own wavelength.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct CausticPathState {
-    diffuse_seen: bool,
     specular_after_diffuse: bool,
+    supported_mask: u128,
+    overflow_sources: Vec<PhotonSourceId>,
 }
 
-pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMap>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng) -> Color {
+impl CausticPathState {
+    fn supports(&self, source: PhotonSourceId) -> bool {
+        source.inline_bit().is_some_and(|bit| self.supported_mask & bit != 0)
+            || self.overflow_sources.contains(&source)
+    }
+
+    fn record_support(&mut self, source: PhotonSourceId) {
+        if let Some(bit) = source.inline_bit() {
+            self.supported_mask |= bit;
+        } else if !self.overflow_sources.contains(&source) {
+            self.overflow_sources.push(source);
+        }
+    }
+
+    fn clear_support(&mut self) {
+        self.supported_mask = 0;
+        self.overflow_sources.clear();
+    }
+
+    fn has_support(&self) -> bool {
+        self.supported_mask != 0 || !self.overflow_sources.is_empty()
+    }
+}
+
+pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMaps>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng) -> Color {
     ray_color_with_state(r, world, background, lights, bg_scale, photon_map, pm_scale,
                          bundle_k, rng, CausticPathState::default())
 }
 
-fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMap>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng, mut caustic_path: CausticPathState) -> Color {
+fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMaps>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng, mut caustic_path: CausticPathState) -> Color {
     let mut throughput           = Color::new(1.0, 1.0, 1.0);
     let mut color                = Color::default();
     let mut ray                  = *r;
@@ -601,10 +644,10 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     Background::Physical { sun_dir, .. } => Some(*sun_dir),
                     _ => None,
                 };
-                let maps_this_miss = photon_map.is_some_and(|pm| {
-                    !pm.is_empty()
-                        && pm.maps_background(background.env().is_some(), sun_dir, COS_SUN_MAX, ray.direction)
-                });
+                let maps_this_miss = photon_map.is_some_and(|pm| pm.sources().any(|source| {
+                    source_is_map_owned(&caustic_path, source)
+                        && pm.maps_background(source, background.env().is_some(), sun_dir, COS_SUN_MAX, ray.direction)
+                }));
                 let suppress_caustic_path = caustic_path.specular_after_diffuse && maps_this_miss;
                 let emit_w  = if suppress_caustic_path { 0.0 }
                               else if sun_pdf + env_pdf == 0.0 { 1.0 }
@@ -633,7 +676,9 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                 //          while still capturing unsampled directions.
                 //   1.0  — no area lights in the scene (no NEE at all).
                 let suppress_caustic_path = caustic_path.specular_after_diffuse
-                    && photon_map.is_some_and(|pm| !pm.is_empty() && pm.maps_emitter_point(rec.p));
+                    && photon_map.is_some_and(|pm| pm.sources().any(|source| {
+                        source_is_map_owned(&caustic_path, source) && pm.maps_emitter_point(source, rec.p)
+                    }));
                 let emit_w = if suppress_caustic_path { 0.0 }
                              else if prev_specular || lights.objects.is_empty() { 1.0 }
                              else { prev_mis_w_brdf };
@@ -642,7 +687,7 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                 let Some(sr) = rec.mat.scatter(&ray, &rec, rng) else { break; };
 
                 if sr.skip_pdf {
-                    if caustic_path.diffuse_seen {
+                    if caustic_path.has_support() {
                         caustic_path.specular_after_diffuse = true;
                     }
                     // ── Specular sun NEE ─────────────────────────────────────────
@@ -653,10 +698,9 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     prev_spec_sun_weight = 1.0; // reset; updated below if NEE fires
                     if let Background::Physical { sun_dir, .. } = background {
                         let map_covers_sun = photon_map.is_some_and(|pm| {
-                            !pm.is_empty()
-                                && pm.maps_background(false, Some(*sun_dir), COS_SUN_MAX, *sun_dir)
+                            pm.maps_background(PhotonSourceId::Sun, false, Some(*sun_dir), COS_SUN_MAX, *sun_dir)
                         });
-                        let sun_nee_enabled = sun_nee_enabled_after_caustic_merge(caustic_path, map_covers_sun);
+                        let sun_nee_enabled = sun_nee_enabled_after_caustic_merge(&caustic_path, map_covers_sun);
                         if sun_dir.y > 0.0 && sun_nee_enabled {
                             let p_sun      = 1.0 / sun_solid_angle();
                             let sun_u      = sun_dir.unit();
@@ -699,7 +743,7 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                                 // sr.attenuation already carries tint(λh).
                                 let mut sum = throughput * sr.attenuation
                                     * ray_color_with_state(&sr.ray, world, background, lights, bg_scale,
-                                                           photon_map, pm_scale, bundle_k, rng, caustic_path);
+                                                           photon_map, pm_scale, bundle_k, rng, caustic_path.clone());
                                 for i in 1..bundle_k {
                                     let lam    = shifted_lambdas(ray.wavelength, i, bundle_k);
                                     let ior_i  = cauchy_ior(lam, cb, cc);
@@ -714,7 +758,7 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                                         sub.spectral_weighted = true;
                                         sum += throughput * (t_i / t_h) * spectral_fire_rgb(lam)
                                             * ray_color_with_state(&sub, world, background, lights, bg_scale,
-                                                                   photon_map, pm_scale, bundle_k, rng, caustic_path);
+                                                                   photon_map, pm_scale, bundle_k, rng, caustic_path.clone());
                                     }
                                 }
                                 color += sum / bundle_k as f32;
@@ -730,21 +774,20 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     // Caustic injection: add photon-map irradiance at this diffuse
                     // surface. The map stores paths with a prior specular bounce;
                     // source-matched path-traced caustic emission is filtered below.
-                    let mut map_has_local_support = false;
+                    caustic_path.clear_support();
                     if rec.mat.can_receive_caustics() {
                         if let Some(pm) = photon_map {
-                            let irr = pm.irradiance_scaled(rec.p, rec.normal, pm_scale);
-                            if irr.x > 0.0 || irr.y > 0.0 || irr.z > 0.0 {
-                                let alb = rec.mat.albedo_hint(rec.u, rec.v, rec.p);
-                                color += throughput * alb * irr;
-                                map_has_local_support = true;
+                            let alb = rec.mat.albedo_hint(rec.u, rec.v, rec.p);
+                            for (source, irr) in pm.irradiance_by_source(rec.p, rec.normal, pm_scale) {
+                                if irr.x > 0.0 || irr.y > 0.0 || irr.z > 0.0 {
+                                    color += throughput * alb * irr;
+                                    caustic_path.record_support(source);
+                                }
                             }
                         }
                     }
-                    // A new diffuse vertex starts a possible merge only when
-                    // this map has photons in the local gather disk. If it has
-                    // no support here, keep path tracing as the fallback.
-                    caustic_path.diffuse_seen = map_has_local_support;
+                    // A new diffuse vertex records support separately for each
+                    // emitter. Unmapped sources retain the path-tracing fallback.
                     caustic_path.specular_after_diffuse = false;
 
                     // ── Direct lighting: explicit NEE with MIS power heuristic (β=2) ──
@@ -945,7 +988,7 @@ pub fn render_tiles(
     background:  &Background,
     lights:      &HittableList,
     bg_scale:    f32,
-    photon_map:  Option<&PhotonMap>,
+    photon_map:  Option<&PhotonMaps>,
     frame_time:  Option<(f32, f32)>,
     bundle_k:    u32,
     seed:        u64,

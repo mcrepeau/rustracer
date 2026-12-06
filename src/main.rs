@@ -41,6 +41,7 @@ use renderer::{Background, render_tiles};
 #[cfg(feature = "denoise")]
 use renderer::{Background, render_tiles, render_aux_pass};
 use scene::SceneData;
+use photon::PhotonSourceId;
 use output::{to_rgb_u32, save_png, apply_optics, ToneMapper};
 
 use winit::{
@@ -155,6 +156,7 @@ pub(crate) struct RenderArgs {
     pub(crate) convergence_pct:  f32,
     pub(crate) min_samples:      u32,
     pub(crate) no_photon_map:    bool,
+    pub(crate) caustic_source:   Option<PhotonSourceId>,
     pub(crate) photon_clamp:     bool,
     pub(crate) animate:          bool,
     pub(crate) frames:          Option<u32>,
@@ -184,6 +186,7 @@ impl Default for RenderArgs {
             convergence_pct: 99.0,
             min_samples:     128,
             no_photon_map:   false,
+            caustic_source:  None,
             photon_clamp:    true,
             animate:         false,
             frames:          None,
@@ -261,6 +264,7 @@ fn print_help() {
     println!("  --convergence <pct> / --min-samples <n> convergence_pct / min_samples (with --adaptive)");
     println!("  --no-photon-map                        no_photon_map = true  (disable caustic photon map)");
     println!("  --no-photon-clamp                      photon_clamp = false  (unclamped, high-variance caustics)");
+    println!("  --caustic-source <source>              use only env, sun, or area:N photons; scene lighting stays intact");
   println!("  --spectral-bundles <k>                 spectral_bundles = k  (1-8 wavelengths per dispersive path, default 1)");
   println!("  --seed <n>                             seed = n  (independent RNG stream for noise studies, default 0)");
 }
@@ -316,6 +320,19 @@ fn parse_render_args() -> Result<RenderArgs, String> {
                 .map_err(|e| format!("--min-samples: {e}"))?,
             "--no-photon-map" => r.no_photon_map = true,
             "--no-photon-clamp" => r.photon_clamp = false,
+            "--caustic-source" => {
+                let value = val!();
+                r.caustic_source = Some(match value.as_str() {
+                    "env" | "environment" => PhotonSourceId::Environment,
+                    "sun" => PhotonSourceId::Sun,
+                    s if s.starts_with("area:") => {
+                        let index = s[5..].parse::<usize>()
+                            .map_err(|e| format!("--caustic-source '{s}': expected area:N ({e})"))?;
+                        PhotonSourceId::AreaLight(index)
+                    }
+                    _ => return Err(format!("Unknown caustic source '{value}': use env, sun, or area:N")),
+                });
+            }
             "--animate"       => r.animate = true,
             "--spectral-bundles" => r.spectral_bundles = val!().parse::<u32>()
                 .map_err(|e| format!("--spectral-bundles: {e}"))?.clamp(1, 8),
@@ -358,6 +375,18 @@ fn run_render(args: RenderArgs) {
         }
     };
     if !args.no_photon_map { scene.rebuild_caustics_with_power_clamp(args.photon_clamp); }
+    if let Some(source) = args.caustic_source {
+        let Some(maps) = scene.photon_map.as_mut().and_then(std::sync::Arc::get_mut) else {
+            eprintln!("Error: --caustic-source requires an enabled photon map");
+            std::process::exit(1);
+        };
+        if !maps.select_only(source) {
+            eprintln!("Error: requested caustic source {source:?} is not active in this scene");
+            eprintln!("Active sources: {:?}", maps.sources().collect::<Vec<_>>());
+            std::process::exit(1);
+        }
+        println!("Photon source: {source:?} only (all scene lighting retained)");
+    }
     if let Some(a) = args.aperture   { scene.cam_init.aperture = a; }
     if let Some(f) = args.focus_dist { scene.cam_init.focus_dist = f; }
 

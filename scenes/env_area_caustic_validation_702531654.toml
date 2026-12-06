@@ -1,0 +1,52 @@
+# Mixed-source caustic validation, based on the IGI LG702531654 scene.
+# The HDR environment and one downward-facing quad are both active emitters.
+# This exercises separate environment and area-light photon maps together.
+
+name = "LG702531654 ENVIRONMENT AND AREA CAUSTIC VALIDATION"
+
+[camera]
+look_from  = [2.5840, 2.4928, -4.5380]
+look_at    = [0.0000, 0.2967, 0.0000]
+vfov       = 20.0
+aperture   = 0.000
+focus_dist = 5.6651
+move_speed = 0.20232
+
+[background]
+type = "env_map"
+path = "assets/studio_small_09_8k.hdr"
+rotate_y = 270.0
+visible = { type = "gradient", top = [0.32, 0.32, 0.32], bottom = [0.22, 0.22, 0.22] }
+
+[[objects]]
+shape    = { type = "disk", center = [0, 0, 0], normal = [0, 1, 0], radius = 30 }
+material = { type = "pbr", albedo = [0.17, 0.16, 0.155], roughness = 0.6, metallic = 0.0 }
+
+# A single area source in addition to the HDR environment.
+[[lights]]
+corner = [-1.5, 4.0, -1.5]
+u      = [3.0, 0.0, 0.0]
+v      = [0.0, 0.0, 3.0]
+color  = [5.0, 5.0, 5.0]
+
+[[gems]]
+report          = "LG702531654 (IGI April 25, 2025, LABORATORY GROWN DIAMOND)"
+carat           = 0.23
+measurements_mm = [3.875, 3.875, 2.42]
+table_pct       = 61
+crown_pct       = 13
+pavilion_pct    = 44.5
+depth_pct       = 62.6
+girdle_pct      = 4.5
+girdle_finish   = "faceted"
+color_grade     = "D"
+cut             = "brilliant"
+material        = "diamond"
+center          = [0.0, 0.0, 0.0]
+rest_on         = "pavilion"
+scale_mm        = 0.258065
+
+[caustics]
+enabled       = true
+gather_radius = 0.03
+num_photons   = 8000000

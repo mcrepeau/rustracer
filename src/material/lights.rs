@@ -55,6 +55,10 @@ impl BlackbodyLight {
         };
         Self { temp_k, intensity, norm, avg_color }
     }
+
+    /// Time-averaged RGB emission used by non-spectral paths and the current
+    /// RGB photon-map source estimate.
+    pub fn average_color(&self) -> Color { self.avg_color }
 }
 
 impl Material for BlackbodyLight {

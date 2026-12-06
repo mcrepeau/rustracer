@@ -2,7 +2,7 @@ use std::sync::Arc;
 use crate::animation::AnimationData;
 use crate::camera::SceneCameraParams;
 use crate::hittable::{Hittable, HittableList};
-use crate::photon::PhotonMap;
+use crate::photon::{PhotonMap, PhotonMaps};
 use crate::renderer::{Background, sun_solid_angle};
 use crate::vec3::{Color, Point3, Vec3};
 
@@ -20,18 +20,26 @@ pub struct SceneData {
     pub max_samples:    u32,
     /// Enable caustic photon mapping for this scene.
     pub enable_caustics: bool,
-    /// Area-light emitter for the photon map when `Background` is not
-    /// `Physical` or `EnvMap` (sampled by luminance).  Fields: (origin, U-extent, V-extent, emission colour).
-    pub caustic_quad:          Option<(Point3, Vec3, Vec3, Color)>,
+    /// Configured quad area lights, retained as independent photon emitters.
+    pub caustic_quads:         Vec<CausticQuad>,
     /// Photon gather radius in world units.  Must match the scene's spatial
     /// scale: ~0.15 for unit-scale scenes, ~10 for 0–555 coordinate scenes.
     pub caustic_gather_radius: f32,
-    /// Number of photons to trace when building the caustic map.
+    /// Total photon budget shared across active caustic emitters.
     pub caustic_num_photons: u32,
     /// Caustic photon map, rebuilt after every sun-direction change when enabled.
-    pub photon_map:      Option<Arc<PhotonMap>>,
+    pub photon_map:      Option<Arc<PhotonMaps>>,
     /// Camera animation; `None` for static scenes.
     pub animation:       Option<AnimationData>,
+}
+
+#[derive(Clone, Copy)]
+pub struct CausticQuad {
+    pub source_index: usize,
+    pub origin: Point3,
+    pub u: Vec3,
+    pub v: Vec3,
+    pub color: Color,
 }
 
 impl SceneData {
@@ -44,42 +52,60 @@ impl SceneData {
     /// Rebuild with optional photon-power clipping. Disable clipping for a
     /// high-variance reference estimate of caustic energy.
     pub fn rebuild_caustics_with_power_clamp(&mut self, clamp_power: bool) {
-        if !self.enable_caustics { return; }
+        if !self.enable_caustics {
+            self.photon_map = None;
+            return;
+        }
         let r   = self.caustic_gather_radius;
         let n   = self.caustic_num_photons;
         let world = Arc::clone(&self.world);
-        if let Background::Physical { sun_dir, .. } = &self.background {
-            let sun_dir = *sun_dir;
-            if sun_dir.y <= 0.0 {
-                // The physical sky's sun NEE is disabled below the horizon;
-                // do not build a photon map from a non-solar sky sample.
-                self.photon_map = None;
-                return;
+        let sun = match &self.background {
+            Background::Physical { sun_dir, .. } if sun_dir.y > 0.0 => {
+                let radiance = self.background.eval(*sun_dir);
+                Some((*sun_dir, physical_sun_irradiance(radiance)))
             }
-            // The path tracer models the sun as a finite uniform-radiance disc.
-            // Convert its center radiance to direct-normal irradiance so photon
-            // power matches the integral used by sun NEE: E = L * solid_angle.
-            // Photon directions still use the disc center, so this is a point-sun
-            // approximation for caustic geometry, with the correct integrated power.
-            let sun_radiance = self.background.eval(sun_dir);
-            let sun_irradiance = physical_sun_irradiance(sun_radiance);
-            self.photon_map = Some(Arc::new(
-                PhotonMap::build(world.as_ref(), sun_dir, sun_irradiance, n, r, clamp_power)
-            ));
-        } else if let Some(em) = self.background.env() {
-            // Env map is the only light source: emit photons with directions
-            // importance-sampled from the env map's luminance CDF, so they
-            // concentrate on the real bright sources (softboxes) with the right
-            // per-photon power — a single fixed direction can land between
-            // softboxes and carry almost no power.
-            self.photon_map = Some(Arc::new(
-                PhotonMap::build_env(world.as_ref(), em, n, r, clamp_power)
-            ));
-        } else if let Some((origin, u, v, color)) = self.caustic_quad {
-            self.photon_map = Some(Arc::new(
-                PhotonMap::build_from_quad(world.as_ref(), origin, u, v, color, n, r, clamp_power)
+            _ => None,
+        };
+        let env = self.background.env();
+        let source_count = usize::from(sun.is_some())
+            + usize::from(env.is_some())
+            + self.caustic_quads.len();
+        if n == 0 || source_count == 0 {
+            self.photon_map = None;
+            return;
+        }
+
+        // `num_photons` is the total scene budget. Split it evenly between
+        // active emitters so adding lights does not multiply map-build cost.
+        // Each source's photon power is normalized by its own allocated count.
+        let budget = n.max(source_count as u32);
+        let base_count = budget / source_count as u32;
+        let remainder = budget % source_count as u32;
+        let mut source_slot = 0u32;
+        let mut source_budget = || {
+            let count = base_count + u32::from(source_slot < remainder);
+            source_slot += 1;
+            count
+        };
+
+        let mut maps = Vec::with_capacity(source_count);
+        if let Some((sun_dir, sun_irradiance)) = sun {
+            maps.push(PhotonMap::build(
+                world.as_ref(), sun_dir, sun_irradiance, source_budget(), r, clamp_power,
             ));
         }
+        if let Some(em) = env {
+            maps.push(PhotonMap::build_env(
+                world.as_ref(), em, source_budget(), r, clamp_power,
+            ));
+        }
+        for quad in &self.caustic_quads {
+            maps.push(PhotonMap::build_from_quad(
+                world.as_ref(), quad.source_index, quad.origin, quad.u, quad.v,
+                quad.color, source_budget(), r, clamp_power,
+            ));
+        }
+        self.photon_map = Some(Arc::new(PhotonMaps::new(maps)));
     }
 }
 

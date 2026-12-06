@@ -132,11 +132,24 @@ reaches a diffuse surface through specular bounces, e.g. through a gem). The map
 built once per render, so its Epanechnikov gather radius stays fixed across camera
 samples. Increase `num_photons` for a less noisy caustic estimate or increase
 `gather_radius` for a smoother, blurrier estimate.
+`num_photons` is the total budget across active photon emitters: the physical
+sun, environment map, and every configured `[[lights]]` quad contribute their
+own map, with the budget divided evenly between them. Adding emitters therefore
+does not multiply the photon-build count, but each source receives fewer
+photons and may need a larger total budget for a similarly smooth estimate.
 Photon power clamping is enabled by default to limit rare extreme deposits; set
 `photon_clamp = false` (or pass `--no-photon-clamp`) for an unclamped caustic
 reference. The reference preset does this and leaves the image raw so denoising
 and clamping do not hide caustic variance. Timings above are from one 1080² gem
 render and vary by machine.
+
+For mixed-source diagnostics, `--caustic-source env`, `--caustic-source sun`,
+or `--caustic-source area:N` (zero-based `[[lights]]` index) keeps all scene
+lighting intact while evaluating only that emitter's photon map. The other
+emitters remain in the ordinary path-traced lighting and caustic fallback, so
+compare each selected-source render with an otherwise identical `--no-photon-map`
+render to see the selected map's net effect. All variants should use the same
+seed and settings.
 
 ### Camera optics (macro look)
 
@@ -238,8 +251,8 @@ Caustics are the bright, curved light patterns formed when light focuses through
 - Epanechnikov kernel density estimation
 - Hemisphere normal filtering rejects photons whose stored normal opposes the shading normal — no caustic leakage through opaque geometry
 - Photons are stored after any specular bounce (plain glass included, not just spectral materials)
-- Emitter: the sun for `physical` backgrounds, a luminance-sampled bright direction for `env_map` backgrounds, or the first `[[lights]]` quad for `solid` backgrounds
-- The sun/env emission disk is sized from the *real* geometry only (`Hittable::photon_bounds()` — infinite planes are excluded), so plane-floor scenes get a tight disk and a populated caustic map instead of wasting ~all photons; the photon storage luminance clamp scales with the disk area to stay sun-proportional at any scene scale
+- Emitters: the physical sun when above the horizon, the luminance-sampled environment map, and every configured `[[lights]]` quad; each source has its own map and local-support tracking so one source does not suppress another's path-traced contribution
+- The sun/env emission disk is sized from caustic-caster bounds, falling back to finite photon bounds (`Hittable::photon_bounds()`; infinite planes are excluded), so plane-floor scenes get a tight disk and a populated map instead of wasting most photons
 
 ### Backgrounds
 

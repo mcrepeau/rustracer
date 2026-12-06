@@ -80,10 +80,15 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   the same finite disc solid angle used by direct lighting. This preserves
   integrated source power while approximating the disc's angular extent as a
   point for caustic geometry. Environment photons sample the environment's
-  direction proposal and carry `L(direction) / pdf(direction)` power. The
-  proposal has support for radiance reconstructed by the bilinear environment
-  lookup, including energy blended across dark texels. Solid-background scenes
-  use the first configured quad light as the photon emitter.
+  direction proposal and carry `L(direction) / pdf(direction)` power. All
+  configured quad area lights also emit cosine-weighted photons, including
+  when an environment or physical-sun source is active. The photon budget in
+  `[caustics].num_photons` is shared evenly across active sources, with each
+  map normalized by its own allocation. Environment sampling's proposal has
+  support for radiance reconstructed by the bilinear lookup, including energy
+  blended across dark texels. Temperature-specified area lights use their
+  average RGB emission for photon power; the photon pass does not yet sample
+  their full blackbody spectrum per photon.
 - **Deposits and gather.** A photon is stored at a diffuse surface only after
   at least one specular/transmissive bounce and when the material can receive
   caustics. A balanced kd-tree gathers deposits with an Epanechnikov kernel;
@@ -92,11 +97,12 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   built once and its gather radius stays fixed across camera samples.
 - **Overlap handling is a heuristic.** The camera path tracer can encounter
   some of the same light paths represented by the map. At diffuse vertices,
-  the renderer adds a map estimate and marks the path as map-supported when
-  the local gather returns positive energy. Following specular chains can then
-  suppress matching source contributions from the environment, mapped quad,
-  or physical sun. The specular-sun NEE and its complementary path MIS weight
-  are gated together. This addresses known double-counting routes, but the
+  the renderer adds each source's map estimate and records support separately
+  when that source's local gather returns positive energy. Following specular
+  chains can then suppress only matching source contributions from the
+  environment, a particular mapped quad, or the physical sun. The
+  specular-sun NEE and its complementary path MIS weight are gated together.
+  This addresses known double-counting routes, but the
   binary local-support test and finite stochastic map do not define an exact
   path-space partition: a missing deposit can disable a path-tracing fallback,
   and support near the gather boundary can change discontinuously. Treat the

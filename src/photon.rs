@@ -23,7 +23,25 @@ pub const PHOTON_MAX_DEPTH: i32 = 12;
 enum PhotonEmitter {
     Sun(Vec3),
     Environment,
-    Quad { origin: Point3, u: Vec3, v: Vec3 },
+    Quad { source_index: usize, origin: Point3, u: Vec3, v: Vec3 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhotonSourceId {
+    Sun,
+    Environment,
+    AreaLight(usize),
+}
+
+impl PhotonSourceId {
+    pub(crate) fn inline_bit(self) -> Option<u128> {
+        let slot = match self {
+            Self::Sun => 0,
+            Self::Environment => 1,
+            Self::AreaLight(index) => index.checked_add(2)?,
+        };
+        (slot < u128::BITS as usize).then(|| 1u128 << slot)
+    }
 }
 
 /// Balanced-kd-tree caustic photon map with surface-normal hemisphere filtering.
@@ -47,6 +65,17 @@ impl PhotonMap {
     pub fn is_empty(&self) -> bool { self.nodes.is_empty() }
 
     #[cfg(test)]
+    pub fn photon_count(&self) -> usize { self.nodes.len() }
+
+    pub fn source_id(&self) -> PhotonSourceId {
+        match self.emitter {
+            PhotonEmitter::Sun(_) => PhotonSourceId::Sun,
+            PhotonEmitter::Environment => PhotonSourceId::Environment,
+            PhotonEmitter::Quad { source_index, .. } => PhotonSourceId::AreaLight(source_index),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn single_sun_photon_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32, sun_dir: Vec3) -> Self {
         let mut nodes = vec![KdPhoton {
             pos: [pos.x, pos.y, pos.z],
@@ -56,6 +85,30 @@ impl PhotonMap {
         }];
         kd_build(&mut nodes);
         Self::from_nodes(nodes, gather_radius, PhotonEmitter::Sun(sun_dir.unit()))
+    }
+
+    #[cfg(test)]
+    fn single_area_photon_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32, source_index: usize, origin: Point3, u: Vec3, v: Vec3) -> Self {
+        let mut nodes = vec![KdPhoton {
+            pos: [pos.x, pos.y, pos.z],
+            power: [power.x, power.y, power.z],
+            nor: [normal.x, normal.y, normal.z],
+            axis: 0,
+        }];
+        kd_build(&mut nodes);
+        Self::from_nodes(nodes, gather_radius, PhotonEmitter::Quad { source_index, origin, u, v })
+    }
+
+    #[cfg(test)]
+    fn single_environment_photon_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32) -> Self {
+        let mut nodes = vec![KdPhoton {
+            pos: [pos.x, pos.y, pos.z],
+            power: [power.x, power.y, power.z],
+            nor: [normal.x, normal.y, normal.z],
+            axis: 0,
+        }];
+        kd_build(&mut nodes);
+        Self::from_nodes(nodes, gather_radius, PhotonEmitter::Environment)
     }
 
     /// Trace `num_photons` from a directional disk facing `sun_dir` and build
@@ -199,6 +252,7 @@ impl PhotonMap {
     /// `clamp_power` disables the storage clamp for a higher-variance estimate.
     pub fn build_from_quad(
         world:         &dyn Hittable,
+        source_index:  usize,
         light_origin:  Point3,
         light_u:       Vec3,
         light_v:       Vec3,
@@ -236,7 +290,7 @@ impl PhotonMap {
 
         photons.shrink_to_fit();
         kd_build(&mut photons);
-        Self::from_nodes(photons, gather_radius, PhotonEmitter::Quad { origin: light_origin, u: light_u, v: light_v })
+        Self::from_nodes(photons, gather_radius, PhotonEmitter::Quad { source_index, origin: light_origin, u: light_u, v: light_v })
     }
 
     fn from_nodes(nodes: Vec<KdPhoton>, gather_radius: f32, emitter: PhotonEmitter) -> Self {
@@ -262,7 +316,7 @@ impl PhotonMap {
 
     /// Whether an emissive surface hit is the quad used to emit this map.
     pub fn maps_emitter_point(&self, p: Point3) -> bool {
-        let PhotonEmitter::Quad { origin, u, v } = self.emitter else { return false; };
+        let PhotonEmitter::Quad { origin, u, v, .. } = self.emitter else { return false; };
         let n = u.cross(v);
         let n2 = n.length_squared();
         if n2 <= 1e-20 { return false; }
@@ -302,6 +356,72 @@ impl PhotonMap {
         // 2/(π² R² scale²) = norm / scale².
         acc * (self.norm / (scale * scale))
     }
+}
+
+/// Collection of independent source maps. Keeping each emitter's deposits
+/// separate lets the camera path suppress only the source whose caustic map
+/// actually supports the current diffuse point.
+pub struct PhotonMaps {
+    maps: Vec<PhotonMap>,
+    active: Vec<bool>,
+}
+
+impl PhotonMaps {
+    pub fn new(maps: Vec<PhotonMap>) -> Self {
+        let active = vec![true; maps.len()];
+        Self { maps, active }
+    }
+
+    /// Restrict photon-map evaluation to one source without changing scene
+    /// lighting or rebuilding the other source maps.
+    pub fn select_only(&mut self, source: PhotonSourceId) -> bool {
+        let found = self.maps.iter().any(|map| map.source_id() == source);
+        if !found { return false; }
+        for (map, active) in self.maps.iter().zip(&mut self.active) {
+            *active = map.source_id() == source;
+        }
+        found
+    }
+
+    #[cfg(test)]
+    pub fn photon_count(&self) -> usize { self.maps.iter().map(PhotonMap::photon_count).sum() }
+
+    pub fn sources(&self) -> impl Iterator<Item = PhotonSourceId> + '_ {
+        self.maps.iter().zip(&self.active).filter(|(_, active)| **active)
+            .map(|(map, _)| map.source_id())
+    }
+
+    pub fn irradiance_by_source(&self, pos: Point3, normal: Vec3, scale: f32) -> impl Iterator<Item = (PhotonSourceId, Color)> + '_ {
+        self.maps.iter().zip(&self.active).filter(|(_, active)| **active)
+            .map(move |(map, _)| (map.source_id(), map.irradiance_scaled(pos, normal, scale)))
+    }
+
+    pub fn maps_background(&self, source: PhotonSourceId, has_environment: bool, sun_dir: Option<Vec3>, sun_cos_min: f32, dir: Vec3) -> bool {
+        self.maps.iter().zip(&self.active).any(|(map, active)| *active && map.source_id() == source
+            && !map.is_empty()
+            && map.maps_background(has_environment, sun_dir, sun_cos_min, dir))
+    }
+
+    pub fn maps_emitter_point(&self, source: PhotonSourceId, p: Point3) -> bool {
+        self.maps.iter().zip(&self.active).any(|(map, active)| *active && map.source_id() == source
+            && !map.is_empty() && map.maps_emitter_point(p))
+    }
+
+    #[cfg(test)]
+    pub fn emitter_sources_at(&self, p: Point3) -> Vec<PhotonSourceId> {
+        self.maps.iter().zip(&self.active)
+            .filter(|(map, active)| **active && !map.is_empty() && map.maps_emitter_point(p))
+            .map(PhotonMap::source_id).collect()
+    }
+
+    #[cfg(test)]
+    pub fn irradiance_scaled(&self, pos: Point3, normal: Vec3, scale: f32) -> Color {
+        self.maps.iter().zip(&self.active).filter(|(_, active)| **active)
+            .fold(Color::default(), |sum, (map, _)| sum + map.irradiance_scaled(pos, normal, scale))
+    }
+
+    #[cfg(test)]
+    pub fn iter_maps(&self) -> impl Iterator<Item = &PhotonMap> { self.maps.iter() }
 }
 
 // ── kd-tree build ─────────────────────────────────────────────────────────────
@@ -451,6 +571,36 @@ mod tests {
     }
 
     #[test]
+    fn photon_maps_keep_environment_and_area_source_support_separate() {
+        let point = Point3::new(0.0, 0.0, 0.0);
+        let normal = Vec3::new(0.0, 1.0, 0.0);
+        let env = PhotonMap::single_environment_photon_for_test(
+            point, normal, Color::new(1.0, 2.0, 3.0), 0.5,
+        );
+        let quad_origin = Vec3::new(-1.0, 2.0, -1.0);
+        let quad_u = Vec3::new(2.0, 0.0, 0.0);
+        let quad_v = Vec3::new(0.0, 0.0, 2.0);
+        let area = PhotonMap::single_area_photon_for_test(
+            point, normal, Color::new(4.0, 5.0, 6.0), 0.5, 3,
+            quad_origin, quad_u, quad_v,
+        );
+        let maps = PhotonMaps::new(vec![env, area]);
+
+        let components: Vec<_> = maps.irradiance_by_source(point, normal, 1.0).collect();
+        assert_eq!(components.len(), 2);
+        assert_eq!(components[0].0, PhotonSourceId::Environment);
+        assert_eq!(components[1].0, PhotonSourceId::AreaLight(3));
+        let light_point = quad_origin + quad_u * 0.5 + quad_v * 0.5;
+        assert_eq!(maps.emitter_sources_at(light_point), vec![PhotonSourceId::AreaLight(3)]);
+
+        let sum = components.iter().fold(Color::default(), |acc, (_, c)| acc + *c);
+        let combined = maps.irradiance_scaled(point, normal, 1.0);
+        assert!((sum.x - combined.x).abs() < 1e-6);
+        assert!((sum.y - combined.y).abs() < 1e-6);
+        assert!((sum.z - combined.z).abs() < 1e-6);
+    }
+
+    #[test]
     fn photon_bounds_skip_proxy_and_forward_through_wrappers() {
         let plane = InfinitePlane::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 0.0, 0.0, diffuse());
         assert!(plane.photon_bounds().is_none());
@@ -488,10 +638,12 @@ mod tests {
         let pm = scene.photon_map.as_ref().expect("caustics enabled in bench.toml");
         // bench.toml: dusk sun through a window, small stones -> thousands of stored photons
         // (the regression this guards against was an essentially EMPTY map, ~0 nodes).
-        assert!(pm.nodes.len() > 1_000, "caustic map suspiciously empty: {}", pm.nodes.len());
-        for nd in &pm.nodes {
-            assert!(nd.power[0].is_finite() && nd.power[1].is_finite() && nd.power[2].is_finite());
-            assert!(nd.pos[0].is_finite() && nd.pos[1].is_finite() && nd.pos[2].is_finite());
+        assert!(pm.photon_count() > 1_000, "caustic map suspiciously empty: {}", pm.photon_count());
+        for map in pm.iter_maps() {
+            for nd in &map.nodes {
+                assert!(nd.power[0].is_finite() && nd.power[1].is_finite() && nd.power[2].is_finite());
+                assert!(nd.pos[0].is_finite() && nd.pos[1].is_finite() && nd.pos[2].is_finite());
+            }
         }
         // Floor point right under the bench diamond (girdle centre [0, 1.30, 2.5]):
         // positive, finite irradiance.

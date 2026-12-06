@@ -463,8 +463,8 @@ pub struct CausticsConfig {
     pub enabled:       bool,
     #[serde(default = "default_gather_radius")]
     pub gather_radius: f32,
-    /// Photons to trace.  Increase for small or far-away objects where most
-    /// photons miss the target (e.g. 5_000_000 for a small diamond).
+    /// Total photon budget shared evenly across active emitters. Increase for
+    /// small or far-away objects where most photons miss the target.
     #[serde(default = "default_num_photons")]
     pub num_photons:   u32,
 }
