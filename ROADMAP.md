@@ -166,25 +166,63 @@ measurement in DESIGN.md ("k-wavelength spectral bundles"). Summary:
 - Photon tracing stays single-wavelength (independent per photon); the
   camera-path split does not touch the photon pass.
 
-## 7. Investigate stochastic progressive photon mapping for caustics (deferred)
+## 7. Experimental stochastic progressive photon mapping for caustics (deferred)
 
 **Goal.** Reduce the fixed-radius smoothing bias in the caustic estimate while
 retaining photon mapping's efficiency on gem-generated caustics.
 
-**Potential approach.** Prototype stochastic progressive photon mapping
-(SPPM) for caustics only. Accumulate photon statistics across passes while
-shrinking each visible point's gather radius; use SPPM rather than basic PPM
-because this renderer samples pixel footprints and supports depth of field.
-Keep path tracing and NEE for the remaining transport.
+**Prototype status.** On the local `codex/sppm-caustics` branch, an opt-in `--sppm-caustics` implementation now accumulates
+source-specific photon flux at stochastic per-pixel visible points and shrinks
+their gather radii over fixed camera passes. It retains path tracing and NEE for
+the other transport. Fixed-radius mapping remains the default.
 
-**Questions to resolve first.** Define how the caustic photon estimator
-combines with path-traced specular-to-light paths; preserve camera sampling
-and spectral-bundle behavior; choose a radius update schedule and a useful
-stopping condition. Photon power clamping and source normalization remain
-separate bias/energy questions, so PPM should not be treated as fixing them.
+**Current limits.** SPPM suppresses path-traced caustic paths for all active
+sources from the first pass to avoid overlap with accumulated photon flux. It
+currently requires fixed spp, a still image, one wavelength per path, and all
+active sources. Photon power clamping and source normalization remain separate
+bias/energy questions, so SPPM should not be treated as fixing them.
 
-**Evaluation.** Compare against the current fixed-radius map on a small
-reference scene and the certificate gem scene. Track caustic energy and
-spatial sharpness over equal-time passes, and verify that the estimate
-converges as more photon batches are accumulated before considering a default
-change.
+**Evaluation.** Deterministic planar-mirror tests check SPPM against analytic
+floor radiance. At one interior point, relative error fell from 9.2% at 1.05M
+photons to 1.9% at 4.19M over 32 passes. A new 16x16 midpoint grid spans the
+entire 4x4 receiver footprint and checks integrated outgoing power as well as
+pointwise estimates. At 4.19M photons, expected power is 5.12; fixed-radius
+estimates 5.103 (0.33% low) and SPPM 5.127 (0.13% high). Pointwise RMSE is
+1.62% for fixed-radius and 2.56% for SPPM. This supports accurate integrated
+energy in this idealized case, while showing SPPM's pointwise estimate is
+noisier at the same budget. It does not establish image-integrator accuracy.
+
+At 8M photons / 256 spp / 1080², three photon seeds produced a consistent
+floor-crop change. SPPM's mean was 0.27%, 0.80%, and 0.32% below fixed-radius
+for seeds 7, 8, and 9. Across seeds, normalized pixel RMSE in that crop was
+7.19% for SPPM versus 7.68% for fixed-radius. Adjacent SPPM base seeds reuse
+255 of 256 photon batches at shifted camera passes, so these values cannot
+establish lower variance with independent seeds. SPPM's crop standard deviation,
+p95, and p99 were consistently about 2.5%, 1.6%, and 2.3% higher. The renders
+show more localized color structure with SPPM, though increased local contrast
+can still read as noise. Two timing pairs were 40s and 40s for
+fixed-radius, 36s and 35s for SPPM (about 11% faster); the third pair's time is
+not yet recorded. The CLI reports fixed-map setup separately and includes it
+in total render time. Keep fixed-radius as the default pending broader SPPM
+validation.
+
+The second-scene comparison used `scenes/LG625469749.toml` (oval brilliant,
+environment-only), 800x500, 256 spp, unclamped photons, and the same camera seed
+for paired photon seeds. At 8M photons over three seeds, SPPM's linear-PFM mean
+was 2.2% lower in a broad floor crop and 7.1% lower in the caustic core. Raising
+the budget to 32M for two seeds did not close that gap: the differences were
+2.9% and 7.2%. Pixelwise photon-seed RMSE fell with the larger budget for both
+methods, but remained slightly higher for SPPM (broad crop 4.02% to 2.06%,
+fixed-radius 3.79% to 1.98%; caustic core 5.95% to 2.95%, fixed-radius 5.09%
+to 2.71%). These comparisons share the same overlapping SPPM streams.
+The mean gaps show a repeatable estimator
+difference that is not explained by the 8M sampling noise alone; fixed-radius
+is itself biased, so the difference does not identify which method is more
+accurate. No reliable timing comparison was recorded for this scene. Keep
+SPPM opt-in; use analytic tests for correctness and treat visual comparisons
+as estimator comparisons, not ground truth.
+
+At 8M / 256 spp / 512², both methods took 9s and SPPM's mean crop luminance was
+0.43% lower with 1.95% higher spread. At 8M / 64 spp / 512², means remained
+close across two seeds, but SPPM did not reduce per-pixel seed variation there.
+Keep fixed-radius as the default pending wider validation.

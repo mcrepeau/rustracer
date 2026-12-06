@@ -151,6 +151,34 @@ compare each selected-source render with an otherwise identical `--no-photon-map
 render to see the selected map's net effect. All variants should use the same
 seed and settings.
 
+For linear convergence checks, `--linear-pfm path.pfm` also saves normalized
+linear RGB radiance before optics, denoising, and tone mapping. `--caustic-photons`
+and `--caustic-radius` override the scene's total photon budget and gather radius;
+`--photon-seed` changes photon emission independently of camera sampling. Keep
+the camera `--seed` fixed while sweeping photon seeds, and disable clipping with
+`--no-photon-clamp` when measuring convergence (expect more variance).
+
+To inspect the photon-map estimate itself without camera sampling, use
+`--caustic-probe-grid xmin xmax zmin zmax y step output.csv`. It samples the
+scene with a downward ray starting just above the requested `y` at each grid
+location and retains receiving surfaces at that height. The CSV has one row per active photon source and
+receiver point, with the map's estimated incoming RGB irradiance. For example,
+on the mixed-source validation scene, a `[-0.35, 0.35]` grid at `y=0` covers the
+floor around the gem:
+
+```sh
+cargo run --release -- --render --scene scenes/env_area_caustic_validation_702531654.toml \
+  --caustic-probe-grid -0.35 0.35 -0.35 0.35 0 0.01 renders/probe.csv \
+  --caustic-photons 16000000 --no-photon-clamp --photon-seed 0
+```
+
+Add `--caustic-source env` or `--caustic-source area:0` to write only that
+source's estimate. This diagnostic reports the raw photon-map irradiance
+estimate at floor points; it does not include path-traced radiance, overlap
+suppression, tone mapping, or image reconstruction. Compare grids across photon
+seeds, budgets, and radii to measure estimator stability separately from the
+final image.
+
 ### Camera optics (macro look)
 
 `--aperture` / `--focus-dist` override the scene camera (DOF; the scene's autofocus

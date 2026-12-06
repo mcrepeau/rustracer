@@ -26,7 +26,7 @@ enum PhotonEmitter {
     Quad { source_index: usize, origin: Point3, u: Vec3, v: Vec3 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PhotonSourceId {
     Sun,
     Environment,
@@ -41,6 +41,16 @@ impl PhotonSourceId {
             Self::AreaLight(index) => index.checked_add(2)?,
         };
         (slot < u128::BITS as usize).then(|| 1u128 << slot)
+    }
+}
+
+impl std::fmt::Display for PhotonSourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sun => f.write_str("sun"),
+            Self::Environment => f.write_str("environment"),
+            Self::AreaLight(index) => write!(f, "area:{index}"),
+        }
     }
 }
 
@@ -62,6 +72,7 @@ pub struct PhotonMap {
 }
 
 impl PhotonMap {
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool { self.nodes.is_empty() }
 
     #[cfg(test)]
@@ -100,7 +111,7 @@ impl PhotonMap {
     }
 
     #[cfg(test)]
-    fn single_environment_photon_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32) -> Self {
+    pub(crate) fn single_environment_photon_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32) -> Self {
         let mut nodes = vec![KdPhoton {
             pos: [pos.x, pos.y, pos.z],
             power: [power.x, power.y, power.z],
@@ -115,13 +126,14 @@ impl PhotonMap {
     /// the map. `sun_irradiance` is the direct-normal irradiance represented by
     /// the directional source; each photon receives `E * disk_area / N` power.
     /// Set `clamp_power` to false for an unclamped, higher-variance estimate.
-    pub fn build(
+    pub fn build_seeded(
         world:         &dyn Hittable,
         sun_dir:       Vec3,
         sun_irradiance: Color,
         num_photons:   u32,
         gather_radius: f32,
         clamp_power:   bool,
+        seed:          u64,
     ) -> Self {
         let sun_down    = (-sun_dir).unit();
         let up          = if sun_down.x.abs() < 0.999 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
@@ -165,7 +177,7 @@ impl PhotonMap {
             .into_par_iter()
             .filter_map(|i| {
                 let mut rng = SmallRng::seed_from_u64(
-                    (i as u64).wrapping_mul(6_364_136_223_846_793_005) ^ 0x9E3779B97F4A7C15,
+                    (i as u64).wrapping_mul(6_364_136_223_846_793_005) ^ 0x9E3779B97F4A7C15 ^ seed,
                 );
                 let r   = disk_r * rng.gen::<f32>().sqrt();
                 let phi = 2.0 * PI * rng.gen::<f32>();
@@ -185,12 +197,13 @@ impl PhotonMap {
     /// photons on the map's real bright sources (softboxes, sun), so the stored
     /// power matches what the env actually lights the scene with. `clamp_power`
     /// disables the storage clamp for a higher-variance reference estimate.
-    pub fn build_env(
+    pub fn build_env_seeded(
         world:         &dyn Hittable,
         env:           &crate::renderer::EnvMapData,
         num_photons:   u32,
         gather_radius: f32,
         clamp_power:   bool,
+        seed:          u64,
     ) -> Self {
         const SCENE_CLIP: f32 = 1.0e3;
         // Same disk-sizing rule as build(): hug the caustic casters.
@@ -208,7 +221,7 @@ impl PhotonMap {
         // Estimate E[max(L)/p] with a deterministic pre-pass when clamping is
         // enabled. Reference renders can skip both this clamp and its pre-pass.
         let power_clamp = if clamp_power {
-            let mut rng0 = SmallRng::seed_from_u64(0xC0FFEE);
+            let mut rng0 = SmallRng::seed_from_u64(0xC0FFEE ^ seed);
             let mut acc = 0.0f32;
             let pre = 4096u32;
             for _ in 0..pre {
@@ -225,7 +238,7 @@ impl PhotonMap {
             .into_par_iter()
             .filter_map(|i| {
                 let mut rng = SmallRng::seed_from_u64(
-                    (i as u64).wrapping_mul(6_364_136_223_846_793_005) ^ 0x9E3779B97F4A7C15,
+                    (i as u64).wrapping_mul(6_364_136_223_846_793_005) ^ 0x9E3779B97F4A7C15 ^ seed,
                 );
                 let (to_env, pdf) = env.sample_dir(&mut rng);
                 if pdf <= 0.0 { return None; }
@@ -250,7 +263,7 @@ impl PhotonMap {
 
     /// Trace `num_photons` emitted as a Lambertian source from a quad and build.
     /// `clamp_power` disables the storage clamp for a higher-variance estimate.
-    pub fn build_from_quad(
+    pub fn build_from_quad_seeded(
         world:         &dyn Hittable,
         source_index:  usize,
         light_origin:  Point3,
@@ -260,6 +273,7 @@ impl PhotonMap {
         num_photons:   u32,
         gather_radius: f32,
         clamp_power:   bool,
+        seed:          u64,
     ) -> Self {
         let cross     = light_u.cross(light_v);
         let quad_area = cross.length();
@@ -272,7 +286,7 @@ impl PhotonMap {
             .into_par_iter()
             .filter_map(|i| {
                 let mut rng = SmallRng::seed_from_u64(
-                    (i as u64).wrapping_mul(6_364_136_223_846_793_005) ^ 0x9E3779B97F4A7C15,
+                    (i as u64).wrapping_mul(6_364_136_223_846_793_005) ^ 0x9E3779B97F4A7C15 ^ seed,
                 );
                 let s = rng.gen::<f32>();
                 let t = rng.gen::<f32>();
@@ -398,20 +412,19 @@ impl PhotonMaps {
 
     pub fn maps_background(&self, source: PhotonSourceId, has_environment: bool, sun_dir: Option<Vec3>, sun_cos_min: f32, dir: Vec3) -> bool {
         self.maps.iter().zip(&self.active).any(|(map, active)| *active && map.source_id() == source
-            && !map.is_empty()
             && map.maps_background(has_environment, sun_dir, sun_cos_min, dir))
     }
 
     pub fn maps_emitter_point(&self, source: PhotonSourceId, p: Point3) -> bool {
         self.maps.iter().zip(&self.active).any(|(map, active)| *active && map.source_id() == source
-            && !map.is_empty() && map.maps_emitter_point(p))
+            && map.maps_emitter_point(p))
     }
 
     #[cfg(test)]
     pub fn emitter_sources_at(&self, p: Point3) -> Vec<PhotonSourceId> {
         self.maps.iter().zip(&self.active)
             .filter(|(map, active)| **active && !map.is_empty() && map.maps_emitter_point(p))
-            .map(PhotonMap::source_id).collect()
+            .map(|(map, _)| map.source_id()).collect()
     }
 
     #[cfg(test)]
@@ -558,16 +571,90 @@ fn trace_photon(
 mod tests {
     use super::*;
     use crate::bvh::BvhTree;
-    use crate::hittable::{HittableList, Material};
+    use crate::hittable::{HitRecord, HittableList, Material, ScatterRecord};
     use crate::material::{Dielectric, Lambertian};
     use crate::plane::InfinitePlane;
+    use crate::quad::Quad;
+    use crate::ray::Ray;
     use crate::sphere::Sphere;
     use crate::texture::Texture;
     use crate::transform::{Translate, UniformScale};
+    use rand::RngCore;
     use std::sync::Arc;
 
     fn diffuse() -> Arc<dyn Material> {
         Arc::new(Lambertian { texture: Texture::from(Color::new(0.7, 0.7, 0.7)) })
+    }
+
+    struct PerfectTestMirror { reflectance: f32 }
+
+    impl Material for PerfectTestMirror {
+        fn scatter(&self, incoming: &Ray, rec: &HitRecord<'_>, _rng: &mut dyn RngCore) -> Option<ScatterRecord> {
+            let direction = incoming.direction.unit().reflect(rec.normal);
+            Some(ScatterRecord {
+                attenuation: Color::new(self.reflectance, self.reflectance, self.reflectance),
+                ray: Ray::scatter_from(rec.p, direction, incoming),
+                skip_pdf: true,
+            })
+        }
+
+        fn casts_caustics(&self) -> bool { true }
+    }
+
+    fn planar_mirror_fixture(floor: Arc<dyn Material>) -> (BvhTree, Point3) {
+        // A vertical sun beam hits a finite, ideal mirror and is redirected onto
+        // a horizontal diffuse floor. Away from footprint edges, the expected
+        // floor irradiance is E_sun * rho * cos(theta_floor) = 1 * 0.8 * 0.5.
+        let reflectance = 0.8;
+        let beta = 60.0_f32.to_radians();
+        let center = Point3::new(0.0, 2.0, 0.0);
+        let u = Vec3::new(4.0, 0.0, 0.0);
+        let v = Vec3::new(0.0, 4.0 * beta.sin(), -4.0 * beta.cos());
+        let mirror_corner = center - 0.5 * u - 0.5 * v;
+
+        let mut objects = HittableList::new();
+        objects.add(InfinitePlane::new(
+            Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 0.0, 0.0, floor,
+        ));
+        objects.add(Quad::new(
+            mirror_corner, u, v, Arc::new(PerfectTestMirror { reflectance }),
+        ));
+        let probe = Point3::new(0.0, 0.0, center.y * 3.0_f32.sqrt());
+        (BvhTree::from_list(objects), probe)
+    }
+
+    fn planar_mirror_map(world: &BvhTree) -> PhotonMap {
+        PhotonMap::build_seeded(
+            world,
+            Vec3::new(0.0, 1.0, 0.0),
+            Color::new(1.0, 1.0, 1.0),
+            4_000_000,
+            0.30,
+            false,
+            17,
+        )
+    }
+
+    #[test]
+    fn directional_photon_caustic_matches_planar_mirror_irradiance() {
+        let (world, probe) = planar_mirror_fixture(diffuse());
+        let map = planar_mirror_map(&world);
+
+        // Reflection sends the mirror centre to z = y * sqrt(3) on the floor.
+        // This probe is >1 unit from the footprint edge, much farther than the
+        // 0.30 gather radius, so the finite support cannot darken the estimate.
+        let normal = Vec3::new(0.0, 1.0, 0.0);
+        let measured_irradiance = map.irradiance_scaled(probe, normal, 1.0) * std::f32::consts::PI;
+        let expected_irradiance = 0.8 * 0.5;
+        let relative_error = (measured_irradiance.x - expected_irradiance).abs() / expected_irradiance;
+        println!("planar mirror caustic: measured {:.6}, expected {:.6}, relative error {:.2}%",
+                 measured_irradiance.x, expected_irradiance, relative_error * 100.0);
+
+        assert!(relative_error < 0.08,
+            "mirror caustic irradiance {measured_irradiance:?}, expected {expected_irradiance} (relative error {:.1}%)",
+            relative_error * 100.0);
+        assert!((measured_irradiance.y - measured_irradiance.x).abs() < 1e-5);
+        assert!((measured_irradiance.z - measured_irradiance.x).abs() < 1e-5);
     }
 
     #[test]
@@ -667,7 +754,7 @@ mod tests {
         assert!(bb.max.x - bb.min.x < 2.0, "photon disk bounds must hug the sphere");
         assert!(world.bounding_box().unwrap().max.x > 1.0e4, "full bbox still has the plane proxy");
 
-        let map = PhotonMap::build(&world, Vec3::new(0.0, 1.0, 0.0), Color::new(10.0, 10.0, 10.0), 20_000, 0.5, true);
+        let map = PhotonMap::build_seeded(&world, Vec3::new(0.0, 1.0, 0.0), Color::new(10.0, 10.0, 10.0), 20_000, 0.5, true, 0);
         assert!(map.nodes.len() > 2_000,
                 "expected most photons to reach the floor via the glass sphere, got {}", map.nodes.len());
     }

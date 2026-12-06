@@ -135,6 +135,23 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   512²/256 spp favored radius 0.03 and 8M photons against a 1000 spp image.
   Treat that as a starting point for that scene and setup, not a general
   optimum.
+- **Map-only convergence check (2026-12-06).** On
+  `scenes/env_area_caustic_validation_702531654.toml`, the irradiance probe
+  sampled 5,014 visible floor points on a 0.01-unit grid over
+  `[-0.35, 0.35]²` at `y = 0`, with a 0.03 gather radius, unclamped photons,
+  and seeds 0 and 1. At 16M total photons (8M per source), mean floor luminance
+  was 3.090/3.095 for the environment and 0.7567/0.7557 for area light 0;
+  the seed-pair spatial correlations were 0.977 and 0.973. At 32M (16M per
+  source), means were 3.092/3.095 and 0.7594/0.7785; correlations rose to
+  0.990 and 0.983. Paired per-point luminance RMSE, as a fraction of the mean,
+  fell from 10.7% to 7.2% for the environment and from 38.6% to 31.9% for the
+  area light. Pooling both seeds, the 16M-to-32M mean changed by +0.03% for
+  environment and +1.68% for area light. This supports stable broad means and
+  improving spatial repeatability with more photons, while localized area-
+  light detail remains substantially noisier. It is a convergence check of
+  the raw map estimator, not physical ground-truth validation or proof that
+  camera-path overlap handling is unbiased. Probe commands and CSV semantics
+  are documented in README.md.
 
 ## Fireflies and clamping
 
@@ -206,7 +223,8 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
 
 ## Testing philosophy
 
-- Unit tests cover parsing, geometry, photon-map population and energy, and
+- Unit tests cover parsing, geometry, photon-map population and energy (including
+  a seeded planar-mirror caustic checked against analytic floor irradiance), and
   placement contact (ray-cast assertions). They run in <1s and gate CI.
 - Rendering output has no regression guard yet — two real bugs (dead photon
   map, mis-calibrated power clamp) shipped because nothing measured images.

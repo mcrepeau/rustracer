@@ -1,5 +1,6 @@
 use crate::vec3::Color;
 use image::{ImageBuffer, Rgb};
+use std::io::{BufWriter, Write};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum ToneMapper { Aces, AgX }
@@ -147,6 +148,25 @@ pub fn save_png(
         Ok(_)  => println!("Saved {path}"),
         Err(e) => eprintln!("Save failed: {e}"),
     }
+}
+
+/// Save linear, per-pixel RGB radiance as a little-endian PFM image.
+/// Rows are written bottom-to-top as required by the PFM format.
+pub fn save_pfm(path: &str, image: &[Color], width: u32, height: u32) -> std::io::Result<()> {
+    let file = std::fs::File::create(path)?;
+    let mut writer = BufWriter::new(file);
+    writeln!(writer, "PF")?;
+    writeln!(writer, "{width} {height}")?;
+    writeln!(writer, "-1.0")?; // negative scale means little-endian
+    for y in (0..height as usize).rev() {
+        let row = &image[y * width as usize..(y + 1) * width as usize];
+        for c in row {
+            for channel in [c.x, c.y, c.z] {
+                writer.write_all(&channel.to_le_bytes())?;
+            }
+        }
+    }
+    writer.flush()
 }
 
 /// Post optics applied in linear light before tonemapping:

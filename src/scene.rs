@@ -52,6 +52,11 @@ impl SceneData {
     /// Rebuild with optional photon-power clipping. Disable clipping for a
     /// high-variance reference estimate of caustic energy.
     pub fn rebuild_caustics_with_power_clamp(&mut self, clamp_power: bool) {
+        self.rebuild_caustics_with_power_clamp_and_seed(clamp_power, 0);
+    }
+
+    /// Rebuild maps with an explicit random seed for convergence studies.
+    pub fn rebuild_caustics_with_power_clamp_and_seed(&mut self, clamp_power: bool, seed: u64) {
         if !self.enable_caustics {
             self.photon_map = None;
             return;
@@ -90,19 +95,19 @@ impl SceneData {
 
         let mut maps = Vec::with_capacity(source_count);
         if let Some((sun_dir, sun_irradiance)) = sun {
-            maps.push(PhotonMap::build(
-                world.as_ref(), sun_dir, sun_irradiance, source_budget(), r, clamp_power,
+            maps.push(PhotonMap::build_seeded(
+                world.as_ref(), sun_dir, sun_irradiance, source_budget(), r, clamp_power, seed,
             ));
         }
         if let Some(em) = env {
-            maps.push(PhotonMap::build_env(
-                world.as_ref(), em, source_budget(), r, clamp_power,
+            maps.push(PhotonMap::build_env_seeded(
+                world.as_ref(), em, source_budget(), r, clamp_power, seed,
             ));
         }
         for quad in &self.caustic_quads {
-            maps.push(PhotonMap::build_from_quad(
+            maps.push(PhotonMap::build_from_quad_seeded(
                 world.as_ref(), quad.source_index, quad.origin, quad.u, quad.v,
-                quad.color, source_budget(), r, clamp_power,
+                quad.color, source_budget(), r, clamp_power, seed,
             ));
         }
         self.photon_map = Some(Arc::new(PhotonMaps::new(maps)));

@@ -41,8 +41,8 @@ use renderer::{Background, render_tiles};
 #[cfg(feature = "denoise")]
 use renderer::{Background, render_tiles, render_aux_pass};
 use scene::SceneData;
-use photon::PhotonSourceId;
-use output::{to_rgb_u32, save_png, apply_optics, ToneMapper};
+use photon::{PhotonMaps, PhotonSourceId};
+use output::{to_rgb_u32, save_png, save_pfm, apply_optics, ToneMapper};
 
 use winit::{
     dpi::PhysicalSize,
@@ -52,6 +52,7 @@ use winit::{
 };
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
+use std::io::{BufWriter, Write};
 #[cfg(feature = "denoise")]
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "denoise")]
@@ -151,12 +152,17 @@ pub(crate) struct RenderArgs {
     pub(crate) height:     u32,
     pub(crate) exposure:   f32,
     pub(crate) output:     Option<String>,
+    pub(crate) linear_pfm: Option<String>,
     pub(crate) tonemapper: ToneMapper,
     pub(crate) adaptive:         bool,
     pub(crate) convergence_pct:  f32,
     pub(crate) min_samples:      u32,
     pub(crate) no_photon_map:    bool,
     pub(crate) caustic_source:   Option<PhotonSourceId>,
+    pub(crate) caustic_num_photons: Option<u32>,
+    pub(crate) caustic_gather_radius: Option<f32>,
+    pub(crate) photon_seed:      u64,
+    pub(crate) caustic_probe_grid: Option<CausticProbeGrid>,
     pub(crate) photon_clamp:     bool,
     pub(crate) animate:          bool,
     pub(crate) frames:          Option<u32>,
@@ -165,6 +171,16 @@ pub(crate) struct RenderArgs {
     pub(crate) seed:             u64,
     #[cfg(feature = "denoise")]
     pub(crate) denoise:    Option<f32>,
+}
+
+pub(crate) struct CausticProbeGrid {
+    xmin: f32,
+    xmax: f32,
+    zmin: f32,
+    zmax: f32,
+    y: f32,
+    spacing: f32,
+    output: String,
 }
 
 impl Default for RenderArgs {
@@ -181,12 +197,17 @@ impl Default for RenderArgs {
             height:          HEIGHT,
             exposure:        1.0,
             output:          None,
+            linear_pfm:      None,
             tonemapper:      ToneMapper::AgX,
             adaptive:        false,
             convergence_pct: 99.0,
             min_samples:     128,
             no_photon_map:   false,
             caustic_source:  None,
+            caustic_num_photons: None,
+            caustic_gather_radius: None,
+            photon_seed:     0,
+            caustic_probe_grid: None,
             photon_clamp:    true,
             animate:         false,
             frames:          None,
@@ -242,6 +263,7 @@ fn print_help() {
     println!("  --height <n>         Output height in pixels (default: {HEIGHT})");
     println!("  --exposure <f>       Exposure multiplier     (default: 1.0)");
     println!("  --output <path>      Output PNG path (default: auto-generated)");
+    println!("  --linear-pfm <path>  Also save raw linear RGB radiance as a PFM diagnostic");
     println!("  --tonemapper <name>  agx or aces             (default: agx)");
     println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
     println!("  --animate            Render the scene animation (stills are the default)");
@@ -265,6 +287,10 @@ fn print_help() {
     println!("  --no-photon-map                        no_photon_map = true  (disable caustic photon map)");
     println!("  --no-photon-clamp                      photon_clamp = false  (unclamped, high-variance caustics)");
     println!("  --caustic-source <source>              use only env, sun, or area:N photons; scene lighting stays intact");
+    println!("  --caustic-photons <n>                  Override total photon budget for convergence studies");
+    println!("  --caustic-radius <r>                   Override gather radius for convergence studies");
+    println!("  --photon-seed <n>                      Seed photon emission independently of camera sampling");
+    println!("  --caustic-probe-grid <xmin> <xmax> <zmin> <zmax> <y> <step> <csv>  Write source irradiance on a horizontal receiver grid; probe-only mode");
   println!("  --spectral-bundles <k>                 spectral_bundles = k  (1-8 wavelengths per dispersive path, default 1)");
   println!("  --seed <n>                             seed = n  (independent RNG stream for noise studies, default 0)");
 }
@@ -308,6 +334,7 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--height"     => r.height   = val!().parse::<u32>().map_err(|e| format!("--height: {e}"))?,
             "--exposure"   => r.exposure = val!().parse::<f32>().map_err(|e| format!("--exposure: {e}"))?,
             "--output"     => r.output   = Some(val!()),
+            "--linear-pfm" => r.linear_pfm = Some(val!()),
             "--tonemapper" => r.tonemapper = match val!().to_lowercase().as_str() {
                 "agx"  => ToneMapper::AgX,
                 "aces" => ToneMapper::Aces,
@@ -320,6 +347,40 @@ fn parse_render_args() -> Result<RenderArgs, String> {
                 .map_err(|e| format!("--min-samples: {e}"))?,
             "--no-photon-map" => r.no_photon_map = true,
             "--no-photon-clamp" => r.photon_clamp = false,
+            "--caustic-photons" => r.caustic_num_photons = Some(val!().parse::<u32>()
+                .map_err(|e| format!("--caustic-photons: {e}"))?),
+            "--caustic-radius" => {
+                let radius = val!().parse::<f32>().map_err(|e| format!("--caustic-radius: {e}"))?;
+                if !radius.is_finite() || radius <= 0.0 {
+                    return Err("--caustic-radius must be finite and greater than zero".to_string());
+                }
+                r.caustic_gather_radius = Some(radius);
+            }
+            "--photon-seed" => r.photon_seed = val!().parse::<u64>()
+                .map_err(|e| format!("--photon-seed: {e}"))?,
+            "--caustic-probe-grid" => {
+                let xmin = val!().parse::<f32>().map_err(|e| format!("--caustic-probe-grid xmin: {e}"))?;
+                let xmax = val!().parse::<f32>().map_err(|e| format!("--caustic-probe-grid xmax: {e}"))?;
+                let zmin = val!().parse::<f32>().map_err(|e| format!("--caustic-probe-grid zmin: {e}"))?;
+                let zmax = val!().parse::<f32>().map_err(|e| format!("--caustic-probe-grid zmax: {e}"))?;
+                let y = val!().parse::<f32>().map_err(|e| format!("--caustic-probe-grid y: {e}"))?;
+                let spacing = val!().parse::<f32>().map_err(|e| format!("--caustic-probe-grid step: {e}"))?;
+                let output = val!();
+                if ![xmin, xmax, zmin, zmax, y, spacing].iter().all(|v| v.is_finite())
+                    || xmax < xmin || zmax < zmin || spacing <= 0.0
+                {
+                    return Err("--caustic-probe-grid needs finite ordered bounds and a positive step".to_string());
+                }
+                let nx = ((xmax - xmin) / spacing).floor() + 1.0;
+                let nz = ((zmax - zmin) / spacing).floor() + 1.0;
+                if !nx.is_finite() || !nz.is_finite() || nx < 1.0 || nz < 1.0
+                    || nx > 200_000.0 || nz > 200_000.0
+                    || nx * nz > 200_000.0
+                {
+                    return Err("--caustic-probe-grid is limited to 200,000 points".to_string());
+                }
+                r.caustic_probe_grid = Some(CausticProbeGrid { xmin, xmax, zmin, zmax, y, spacing, output });
+            }
             "--caustic-source" => {
                 let value = val!();
                 r.caustic_source = Some(match value.as_str() {
@@ -365,6 +426,48 @@ fn parse_render_args() -> Result<RenderArgs, String> {
     Ok(r)
 }
 
+fn write_caustic_probe_grid(
+    scene: &SceneData,
+    photon_maps: &PhotonMaps,
+    grid: &CausticProbeGrid,
+) -> Result<(usize, usize), String> {
+    let nx = ((grid.xmax - grid.xmin) / grid.spacing).floor() as usize + 1;
+    let nz = ((grid.zmax - grid.zmin) / grid.spacing).floor() as usize + 1;
+    let file = std::fs::File::create(&grid.output)
+        .map_err(|e| format!("cannot create '{}': {e}", grid.output))?;
+    let mut writer = BufWriter::new(file);
+    writeln!(writer, "x,y,z,source,irradiance_r,irradiance_g,irradiance_b")
+        .map_err(|e| format!("cannot write '{}': {e}", grid.output))?;
+
+    let mut valid_points = 0usize;
+    let mut rows = 0usize;
+    for iz in 0..nz {
+        let z = grid.zmin + iz as f32 * grid.spacing;
+        for ix in 0..nx {
+            let x = grid.xmin + ix as f32 * grid.spacing;
+            let origin = vec3::Point3::new(x, grid.y + 1e-3, z);
+            let ray = ray::Ray::new_at_time(origin, Vec3::new(0.0, -1.0, 0.0), 0.0);
+            let Some(hit) = scene.world.hit(&ray, 1e-5, f32::INFINITY) else { continue; };
+
+            // Keep samples whose first hit near the probe height is a receiver.
+            if (hit.p.y - grid.y).abs() > 1e-4 || !hit.mat.can_receive_caustics() { continue; }
+            valid_points += 1;
+
+            for (source, irradiance_over_pi) in
+                photon_maps.irradiance_by_source(hit.p, hit.normal, 1.0)
+            {
+                let irradiance = irradiance_over_pi * std::f32::consts::PI;
+                writeln!(writer, "{x:.7},{:.7},{z:.7},{source},{:.9e},{:.9e},{:.9e}",
+                         hit.p.y, irradiance.x, irradiance.y, irradiance.z)
+                    .map_err(|e| format!("cannot write '{}': {e}", grid.output))?;
+                rows += 1;
+            }
+        }
+    }
+    writer.flush().map_err(|e| format!("cannot flush '{}': {e}", grid.output))?;
+    Ok((valid_points, rows))
+}
+
 fn run_render(args: RenderArgs) {
     let mut scene = match scene_file::load_with(&args.scene, args.spin) {
         Ok(s)  => s,
@@ -374,7 +477,15 @@ fn run_render(args: RenderArgs) {
             std::process::exit(1);
         }
     };
-    if !args.no_photon_map { scene.rebuild_caustics_with_power_clamp(args.photon_clamp); }
+    if let Some(n) = args.caustic_num_photons { scene.caustic_num_photons = n; }
+    if let Some(r) = args.caustic_gather_radius { scene.caustic_gather_radius = r; }
+    let photon_map_build_time = if !args.no_photon_map {
+        let build_start = Instant::now();
+        scene.rebuild_caustics_with_power_clamp_and_seed(args.photon_clamp, args.photon_seed);
+        build_start.elapsed()
+    } else {
+        Duration::ZERO
+    };
     if let Some(source) = args.caustic_source {
         let Some(maps) = scene.photon_map.as_mut().and_then(std::sync::Arc::get_mut) else {
             eprintln!("Error: --caustic-source requires an enabled photon map");
@@ -386,6 +497,22 @@ fn run_render(args: RenderArgs) {
             std::process::exit(1);
         }
         println!("Photon source: {source:?} only (all scene lighting retained)");
+    }
+    if let Some(grid) = &args.caustic_probe_grid {
+        let Some(photon_maps) = scene.photon_map.as_deref() else {
+            eprintln!("Error: --caustic-probe-grid requires an enabled photon map");
+            std::process::exit(1);
+        };
+        match write_caustic_probe_grid(&scene, photon_maps, grid) {
+            Ok((points, rows)) => {
+                println!("Wrote {rows} source irradiance samples at {points} receiver points to {}", grid.output);
+            }
+            Err(e) => {
+                eprintln!("Caustic probe failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     if let Some(a) = args.aperture   { scene.cam_init.aperture = a; }
     if let Some(f) = args.focus_dist { scene.cam_init.focus_dist = f; }
@@ -411,6 +538,10 @@ fn run_render(args: RenderArgs) {
     let scene_frames = animation.as_ref().map_or(1u32, |a| a.total_frames().max(1));
     let total_frames = args.frames.map_or(scene_frames, |n| n.min(scene_frames).max(1));
     let is_anim = args.animate && animation.is_some();
+    if args.linear_pfm.is_some() && is_anim {
+        eprintln!("Error: --linear-pfm currently supports still renders only");
+        std::process::exit(1);
+    }
 
     // ── One-time header ───────────────────────────────────────────────────────
     let tm_name = if args.tonemapper == ToneMapper::AgX { "AgX" } else { "ACES" };
@@ -439,6 +570,9 @@ fn run_render(args: RenderArgs) {
     }
     if args.no_photon_map { println!("Photon map: off"); }
     else if !args.photon_clamp { println!("Photon power clamp: off"); }
+    if !args.no_photon_map {
+        println!("Photon map build: {:.2}s", photon_map_build_time.as_secs_f64());
+    }
     if args.spectral_bundles > 1 {
         println!("Bundles:    {} wavelengths per dispersive path", args.spectral_bundles);
     }
@@ -493,7 +627,6 @@ fn run_render(args: RenderArgs) {
         let mut var_m2        = vec![Color::default(); n_px];
         let mut adap_conv     = vec![false; n_px];
         let mut n_converged   = 0usize;
-
         // ── Render loop ───────────────────────────────────────────────────────
         // Animation: each frame motion-blurs over its own slice of the timeline
         // [frame/fps, (frame+1)/fps), not over the whole [0, 1) range.
@@ -557,21 +690,36 @@ fn run_render(args: RenderArgs) {
         let pixel_samples_opt = Some(pixel_samples);
 
         let elapsed = t0.elapsed();
-        println!("\n\n  Rendered in {:.2}s  ({:.1} ms/spp)\n",
+        println!("\n\n  Render passes completed in {:.2}s  ({:.1} ms/spp)",
                  elapsed.as_secs_f64(), elapsed.as_millis() as f64 / actual_spp.max(1) as f64);
+        if !is_anim {
+            println!("  Total incl. initial photon-map build: {:.2}s\n",
+                     (elapsed + photon_map_build_time).as_secs_f64());
+        } else {
+            println!();
+        }
 
         // ── Save (OIDN or raw) ────────────────────────────────────────────────
+        // Preserve pre-optics, pre-tonemapping radiance for quantitative image
+        // comparisons. Adaptive pixels are divided by their own sample counts.
+        let raw: Vec<Color> = accumulator.iter().enumerate()
+            .map(|(i, c)| {
+                let n = pixel_samples_opt.as_ref().map_or(actual_spp, |ps| ps[i]).max(1) as f32;
+                Color::new(c.x / n, c.y / n, c.z / n)
+            })
+            .collect();
+        if let Some(path) = &args.linear_pfm {
+            match save_pfm(path, &raw, args.width, args.height) {
+                Ok(()) => println!("Saved linear radiance {path}"),
+                Err(e) => eprintln!("Failed to save linear radiance '{path}': {e}"),
+            }
+        }
+
         #[allow(unused_mut)]
         let mut saved = false;
 
         #[cfg(feature = "denoise")]
         if let Some(blend) = args.denoise {
-            let raw: Vec<Color> = accumulator.iter().enumerate()
-                .map(|(i, c)| {
-                    let n = pixel_samples_opt.as_ref().map_or(actual_spp, |ps| ps[i]).max(1) as f32;
-                    Color::new(c.x / n, c.y / n, c.z / n)
-                })
-                .collect();
             let color: Vec<f32> = raw.iter().flat_map(|c| [c.x, c.y, c.z]).collect();
             print!("  Denoising with OIDN…  ");
             let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -615,12 +763,6 @@ fn run_render(args: RenderArgs) {
             };
             // Normalize to per-sample radiance, apply lens optics in linear light,
             // then save with samples=1 so save_png does not divide again.
-            let raw: Vec<Color> = accumulator.iter().enumerate()
-                .map(|(i, c)| {
-                    let n = pixel_samples_opt.as_ref().map_or(actual_spp, |ps| ps[i]).max(1) as f32;
-                    Color::new(c.x / n, c.y / n, c.z / n)
-                })
-                .collect();
             let raw = apply_optics(&raw, args.width, args.height, args.vignette, args.distortion);
             save_png(&raw, 1, None, scene.name,
                      args.width, args.height, args.exposure, args.tonemapper,
