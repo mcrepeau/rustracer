@@ -7,7 +7,9 @@ use super::shared::*;
 use crate::hittable::{HitRecord, Material, ScatterRecord};
 use crate::ray::Ray;
 use crate::spectrum::{copper_ior, fresnel_conductor, gold_ior, silver_ior, spectral_to_rgb};
-use crate::vec3::{Color, Point3, Vec3};
+use crate::vec3::{Color, Vec3};
+#[cfg(feature = "denoise")]
+use crate::vec3::Point3;
 
 /// Which metal to use for `SpectralMetal`.
 #[derive(Clone, Copy, Debug)]
@@ -35,22 +37,31 @@ pub struct SpectralMetal {
     pub variant:   SpectralMetalVariant,
     /// 0 = perfect mirror; higher values add a diffuse-sphere perturbation.
     pub roughness: f32,
-    avg_color:     Color,  // mean spectral F0 for OIDN albedo hint
+    #[cfg(feature = "denoise")]
+    avg_color:     Color,
 }
 
 impl SpectralMetal {
     pub fn new(variant: SpectralMetalVariant, roughness: f32) -> Self {
-        let mut acc = Color::default();
-        for i in 0..METAL_SAMPLES {
-            let lam = 380.0 + i as f32 * 25.0;
-            let (n, k) = variant.ior_at(lam);
-            acc += spectral_to_rgb(lam) * fresnel_conductor(1.0, n, k);
+        #[cfg(feature = "denoise")]
+        let avg_color = {
+            const SAMPLES: usize = 13;
+            let mut acc = Color::default();
+            for i in 0..SAMPLES {
+                let lam = 380.0 + i as f32 * 25.0;
+                let (n, k) = variant.ior_at(lam);
+                acc += spectral_to_rgb(lam) * fresnel_conductor(1.0, n, k);
+            }
+            acc / SAMPLES as f32
+        };
+        Self {
+            variant,
+            roughness,
+            #[cfg(feature = "denoise")]
+            avg_color,
         }
-        Self { variant, roughness, avg_color: acc / METAL_SAMPLES as f32 }
     }
 }
-
-const METAL_SAMPLES: usize = 13;
 
 impl Material for SpectralMetal {
     fn casts_caustics(&self) -> bool { true }
@@ -158,6 +169,7 @@ impl Material for SpectralMetal {
         ggx_ndf(h_n, alpha) * smith_g1(cos_o, alpha) / (4.0 * cos_o)
     }
 
+    #[cfg(feature = "denoise")]
     fn albedo_hint(&self, _u: f32, _v: f32, _p: Point3) -> Color { self.avg_color }
 }
 

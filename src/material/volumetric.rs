@@ -164,6 +164,12 @@ pub struct PearlMaterial {
     pub luster_roughness: f32,
 }
 
+impl PearlMaterial {
+    fn luster_probability(&self, cos_o: f32) -> f32 {
+        schlick(cos_o, 1.0 / self.ior).max(0.10)
+    }
+}
+
 impl Material for PearlMaterial {
     fn scatter(&self, r_in: &Ray, rec: &HitRecord<'_>, rng: &mut dyn RngCore) -> Option<ScatterRecord> {
         let n         = rec.normal;
@@ -174,7 +180,7 @@ impl Material for PearlMaterial {
         // Boost the luster sampling probability to a minimum of 10% to reduce the
         // variance caused by near-zero Fresnel at normal incidence (~5% for IOR 1.56).
         // The weight (f_h / f) adjusts inversely, so the mean is exactly preserved.
-        let f = schlick(cos_theta, 1.0 / self.ior).max(0.10_f32);
+        let f = self.luster_probability(cos_theta);
 
         // Illumination angle: governs the nacre glow on the diffuse path.
         // OPD is set when light enters the aragonite platelet stack, so this
@@ -261,7 +267,7 @@ impl Material for PearlMaterial {
 
         let h     = (wo + wi).unit();
         let h_n   = h.dot(n).max(0.0);
-        let f     = schlick(cos_o, 1.0 / self.ior).max(0.10_f32); // boosted, matches scatter()
+        let f     = self.luster_probability(cos_o);
         let alpha = (self.luster_roughness * self.luster_roughness).max(1e-4);
         let d     = ggx_ndf(h_n, alpha);
         let g1_o  = smith_g1(cos_o, alpha);
@@ -270,5 +276,10 @@ impl Material for PearlMaterial {
 
     fn albedo_hint(&self, _u: f32, _v: f32, _p: Point3) -> Color { self.base_color }
     fn can_receive_caustics(&self) -> bool { true }
+
+    fn caustic_deposit_weight(&self, ray: &Ray, rec: &HitRecord<'_>) -> f32 {
+        let cos_o = (-ray.direction).unit().dot(rec.normal).clamp(0.0, 1.0);
+        1.0 / (1.0 - self.luster_probability(cos_o))
+    }
 }
 

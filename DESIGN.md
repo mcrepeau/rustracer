@@ -6,12 +6,12 @@ where possible), and the rejected alternative.
 
 ## Integrator: path tracing + NEE + MIS + photon-map caustics
 
-- Camera paths are path-traced with next-event estimation at every diffuse
-  vertex. Direct-light strategies (area lights, BRDF sampling, sun cone, env
-  luminance CDF) are combined with the power heuristic (beta = 2). Its
-  denominator sums the squared PDFs of the strategies that can sample the
-  direction. This is the MIS rule for the path-tracing strategies; photon-map
-  merging adds a separate, approximate caustic estimator (see below).
+- At a diffuse bounce, next-event estimation and the BSDF sample use the
+  power heuristic (beta = 2). The two PDFs in the weight must describe
+  strategies for the same light endpoint. A ray that hits a sampled area
+  light uses the area and BSDF PDFs. A ray that escapes uses the sun or
+  environment and BSDF PDFs. An analytic diffuse-floor regression covers a
+  quad that both emits and blocks part of a constant environment.
 - Caustics are estimated by a forward photon pass and merged at diffuse
   surfaces. Source-matched path suppression is used to reduce overlap with
   camera paths, but it is heuristic and does not make the combined estimator
@@ -94,7 +94,12 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   caustics. A balanced kd-tree gathers deposits with an Epanechnikov kernel;
   the kernel is normalized for the renderer's irradiance-to-radiance
   convention, and opposite-hemisphere photon normals are rejected. The map is
-  built once and its gather radius stays fixed across camera samples.
+  built once and its gather radius stays fixed across camera samples. For
+  mixed materials, incident photon power is divided by the probability of
+  choosing the diffuse lobe. Camera gathers use the sampled diffuse response,
+  which already includes its own lobe probability compensation. The
+  planar-mirror fixture checks incoming irradiance and outgoing diffuse
+  radiance separately on a PBR floor.
 - **Overlap handling is a heuristic.** The camera path tracer can encounter
   some of the same light paths represented by the map. At diffuse vertices,
   the renderer adds each source's map estimate and records support separately
@@ -115,7 +120,8 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   bias. Tune the pair together for the scene's world scale and target detail.
   `photon_clamp` in renderer config/presets (default on) or CLI
   `--no-photon-clamp` controls a separate max-channel storage clamp, capped at
-  32 times the estimated mean per-photon peak power. It reduces rare bright
+  32 times the estimated mean per-photon peak power before the diffuse lobe
+  probability correction. It reduces rare bright
   deposits but biases their energy downward; disabling it preserves those
   deposits with higher variance and possible bright speckles. The camera
   `--firefly` clamp is independent and does not control photon storage.

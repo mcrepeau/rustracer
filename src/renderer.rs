@@ -408,6 +408,24 @@ fn env_pdf_value(dir: Vec3, background: &Background) -> f32 {
     if let Some(em) = background.env() { em.dir_pdf(dir) } else { 0.0 }
 }
 
+fn power_heuristic(pdf: f32, competing_pdf: f32) -> f32 {
+    let ratio = competing_pdf / pdf;
+    1.0 / (1.0 + ratio * ratio)
+}
+
+fn area_light_pdf_for_hit(lights: &HittableList, ray: &Ray, hit: &crate::hittable::HitRecord<'_>) -> f32 {
+    // The area-light proposal traces to the nearest light in its list.
+    // Require that endpoint to match the surface reached by the BSDF ray.
+    let sampled_endpoint = lights.hit(ray, 0.001, f32::INFINITY);
+    if sampled_endpoint.is_some_and(|light_hit| {
+        light_hit.t == hit.t && std::ptr::addr_eq(light_hit.mat, hit.mat)
+    }) {
+        lights.pdf_value(ray.origin, ray.direction, ray.time)
+    } else {
+        0.0
+    }
+}
+
 #[inline]
 fn source_is_map_owned(caustic_path: &CausticPathState, source: PhotonSourceId) -> bool {
     caustic_path.specular_after_diffuse && caustic_path.supports(source)
@@ -415,6 +433,64 @@ fn source_is_map_owned(caustic_path: &CausticPathState, source: PhotonSourceId) 
 
 fn sun_nee_enabled_after_caustic_merge(caustic_path: &CausticPathState, map_covers_sun: bool) -> bool {
     !(source_is_map_owned(caustic_path, PhotonSourceId::Sun) && map_covers_sun)
+}
+
+#[cfg(test)]
+mod mixed_light_mis_tests {
+    use super::*;
+    use crate::material::{DiffuseLight, Lambertian};
+    use crate::plane::InfinitePlane;
+    use crate::quad::Quad;
+    use crate::texture::Texture;
+    use image::Rgb;
+
+    #[test]
+    fn mixed_light_mis_matches_unoccluded_and_quad_illumination() {
+        let white = Color::new(1.0, 1.0, 1.0);
+        let environment = Rgb32FImage::from_pixel(16, 8, Rgb([1.0; 3]));
+        let background = Background::EnvMap(Arc::new(EnvMapData::new(environment)));
+        let mut world = HittableList::new();
+        world.add(InfinitePlane::new(
+            Vec3::default(), Vec3::new(0.0, 1.0, 0.0), 0.0, 0.0,
+            Arc::new(Lambertian { texture: Texture::from(white) }),
+        ));
+        let quad = Arc::new(Quad::new(
+            Vec3::new(-1.5, 1.0, -1.5), Vec3::new(3.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 3.0),
+            Arc::new(DiffuseLight { emit: Texture::from(Color::new(4.0, 0.0, 1.0)) }),
+        ));
+        world.add_shared(quad.clone());
+        let mut lights = HittableList::new();
+        lights.add_shared(quad);
+
+        // The quad replaces unit environment radiance on the directions it
+        // covers. Integrate its cosine-weighted projected area on the floor.
+        let steps = 200;
+        let dx = 3.0 / f64::from(steps);
+        let mut fraction = 0.0;
+        for iz in 0..steps {
+            for ix in 0..steps {
+                let x = -1.5 + (f64::from(ix) + 0.5) * dx;
+                let z = -1.5 + (f64::from(iz) + 0.5) * dx;
+                fraction += dx * dx / (std::f64::consts::PI * (1.0 + x * x + z * z).powi(2));
+            }
+        }
+        let expected = [1.0 + 3.0 * fraction, 1.0 - fraction, 1.0];
+        let ray = Ray::new(Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.0, -1.0, 0.0));
+        let mut rng = SmallRng::seed_from_u64(43);
+        let mut sum = [0.0; 3];
+        const SAMPLES: u32 = 100_000;
+        for _ in 0..SAMPLES {
+            let c = ray_color(&ray, &world, &background, &lights, 1.0, None, 1.0, 1, &mut rng);
+            for (sum, channel) in sum.iter_mut().zip([c.x, c.y, c.z]) {
+                *sum += f64::from(channel);
+            }
+        }
+        for (sum, expected) in sum.into_iter().zip(expected) {
+            let actual = sum / f64::from(SAMPLES);
+            println!("Mixed-light floor radiance: measured {actual:.6}, expected {expected:.6}");
+            assert!((actual - expected).abs() < 0.006, "mixed-light radiance {actual:.6}, expected {expected:.6}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -625,19 +701,12 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
     let mut throughput           = Color::new(1.0, 1.0, 1.0);
     let mut color                = Color::default();
     let mut ray                  = *r;
-    let mut prev_specular        = true;  // camera ray: always add full emission on first hit
-    let mut prev_mis_w_brdf      = 1.0f32; // MIS weight for diffuse-bounce emission
+    let mut prev_diffuse_pdf     = None;   // defer MIS until we know which emitter the ray reached
     let mut prev_spec_sun_weight = 1.0f32; // MIS weight for specular-bounce sun disc hit
 
     for depth in 0..MAX_DEPTH {
         match world.hit(&ray, 0.001, f32::INFINITY) {
             None => {
-                // MIS weight for the background:
-                // - Not hitting sun disc (sun_pdf == 0): always full weight.
-                // - After a diffuse bounce (prev_specular = false): use prev_mis_w_brdf
-                //   (accounts for both area-light and sun NEE done on that bounce).
-                // - After a specular bounce (prev_specular = true): use prev_spec_sun_weight
-                //   (1.0 if no specular sun NEE was done, else p_vndf/(p_vndf+p_sun)).
                 let sun_pdf = sun_pdf_value(ray.direction, background);
                 let env_pdf = env_pdf_value(ray.direction, background);
                 let sun_dir = match background {
@@ -648,11 +717,16 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     source_is_map_owned(&caustic_path, source)
                         && pm.maps_background(source, background.env().is_some(), sun_dir, COS_SUN_MAX, ray.direction)
                 }));
-                let suppress_caustic_path = caustic_path.specular_after_diffuse && maps_this_miss;
-                let emit_w  = if suppress_caustic_path { 0.0 }
-                              else if sun_pdf + env_pdf == 0.0 { 1.0 }
-                              else if prev_specular { prev_spec_sun_weight }
-                              else                  { prev_mis_w_brdf };
+                let emit_w = if maps_this_miss {
+                    0.0
+                } else if let Some(bsdf_pdf) = prev_diffuse_pdf {
+                    // The environment map and physical sky are mutually exclusive.
+                    power_heuristic(bsdf_pdf, sun_pdf + env_pdf)
+                } else if sun_pdf > 0.0 {
+                    prev_spec_sun_weight
+                } else {
+                    1.0
+                };
                 // Primary (camera) rays see the visible backdrop of a split background;
                 // rays escaping after a bounce still see the lighting env map, so
                 // reflections keep the softbox highlights (MIS weights above stay
@@ -666,23 +740,21 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                 break;
             }
             Some(rec) => {
-                // Emission weight:
-                //   1.0  — camera ray or after a specular bounce (no NEE was done, no
-                //          double-counting risk).
-                //   MIS  — after a diffuse bounce: the previous iteration already added
-                //          a NEE estimate for direct lighting, so the BRDF-sample path
-                //          that lands on the light gets the complementary MIS weight
-                //          w_brdf = p_brdf² / (p_brdf² + Σ p_nee²) to avoid double-counting
-                //          while still capturing unsampled directions.
-                //   1.0  — no area lights in the scene (no NEE at all).
-                let suppress_caustic_path = caustic_path.specular_after_diffuse
-                    && photon_map.is_some_and(|pm| pm.sources().any(|source| {
-                        source_is_map_owned(&caustic_path, source) && pm.maps_emitter_point(source, rec.p)
-                    }));
-                let emit_w = if suppress_caustic_path { 0.0 }
-                             else if prev_specular || lights.objects.is_empty() { 1.0 }
-                             else { prev_mis_w_brdf };
-                color += throughput * rec.mat.emitted_at(rec.u, rec.v, rec.p, ray.wavelength, ray.spectral_weighted) * emit_w;
+                let emitted = rec.mat.emitted_at(rec.u, rec.v, rec.p, ray.wavelength, ray.spectral_weighted);
+                if emitted.x != 0.0 || emitted.y != 0.0 || emitted.z != 0.0 {
+                    let suppress_caustic_path = caustic_path.specular_after_diffuse
+                        && photon_map.is_some_and(|pm| pm.sources().any(|source| {
+                            source_is_map_owned(&caustic_path, source) && pm.maps_emitter_point(source, rec.p)
+                        }));
+                    let emit_w = if suppress_caustic_path {
+                        0.0
+                    } else if let Some(bsdf_pdf) = prev_diffuse_pdf {
+                        power_heuristic(bsdf_pdf, area_light_pdf_for_hit(lights, &ray, &rec))
+                    } else {
+                        1.0
+                    };
+                    color += throughput * emitted * emit_w;
+                }
 
                 let Some(sr) = rec.mat.scatter(&ray, &rec, rng) else { break; };
 
@@ -768,8 +840,7 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     }
                     throughput      *= sr.attenuation;
                     ray              = sr.ray;
-                    prev_specular    = true;
-                    prev_mis_w_brdf  = 1.0;
+                    prev_diffuse_pdf = None;
                 } else {
                     // Caustic injection: add photon-map irradiance at this diffuse
                     // surface. The map stores paths with a prior specular bounce;
@@ -777,10 +848,11 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     caustic_path.clear_support();
                     if rec.mat.can_receive_caustics() {
                         if let Some(pm) = photon_map {
-                            let alb = rec.mat.albedo_hint(rec.u, rec.v, rec.p);
                             for (source, irr) in pm.irradiance_by_source(rec.p, rec.normal, pm_scale) {
                                 if irr.x > 0.0 || irr.y > 0.0 || irr.z > 0.0 {
-                                    color += throughput * alb * irr;
+                                    // The sampled diffuse weight includes the
+                                    // response and inverse lobe probability.
+                                    color += throughput * sr.attenuation * irr;
                                     caustic_path.record_support(source);
                                 }
                             }
@@ -790,27 +862,22 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     // emitter. Unmapped sources retain the path-tracing fallback.
                     caustic_path.specular_after_diffuse = false;
 
-                    // ── Direct lighting: explicit NEE with MIS power heuristic (β=2) ──
-                    // w_nee = p_nee² / (p_nee² + p_brdf² + p_sun² + p_env²)
-                    // The estimator simplifies to: attenuation * brdf * L_e * p_nee / (Σ p²)
+                    // Each direct-light sample competes with the diffuse BSDF
+                    // proposal for its own endpoint.
+                    let cpdf = CosinePdf::new(rec.mat.shading_normal(&rec));
                     if !lights.objects.is_empty() {
                         let lpdf      = HittablePdf::new(lights, rec.p, ray.time);
                         let light_dir = lpdf.generate(rng);
                         let shadow    = Ray::new_at_time(rec.p, light_dir, ray.time);
                         if let Some(lrec) = lights.hit(&shadow, 0.001, f32::INFINITY) {
                             let tr = world.transmittance(&shadow, 0.001, lrec.t * (1.0 - 1e-4));
-                            if tr > 0.0 {
+                            if tr > 0.0 && light_dir.dot(rec.normal) > 0.0 {
                                 let l_pdf = lpdf.value(light_dir);
                                 let brdf  = rec.mat.scattering_pdf(&ray, &rec, &shadow);
-                                // Denominator shared by ALL strategies that could have
-                                // sampled this direction (area / BRDF / sun / env),
-                                // so the MIS weights partition unity.
-                                let sun_p = sun_pdf_value(light_dir, background);
-                                let env_p = env_pdf_value(light_dir, background);
-                                let mis_d = l_pdf*l_pdf + brdf*brdf + sun_p*sun_p + env_p*env_p;
-                                if mis_d > 0.0 && brdf > 0.0 {
+                                if l_pdf > 0.0 && brdf > 0.0 {
+                                    let weight = power_heuristic(l_pdf, cpdf.value(light_dir));
                                     let nee_emit = lrec.mat.emitted_at(lrec.u, lrec.v, lrec.p, ray.wavelength, ray.spectral_weighted);
-                                    color += throughput * tr * sr.attenuation * brdf * l_pdf * nee_emit / mis_d;
+                                    color += throughput * tr * sr.attenuation * nee_emit * (brdf * weight / l_pdf);
                                 }
                             }
                         }
@@ -826,15 +893,13 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                             let sun_sample = sample_sun_cone(sun_u, COS_SUN_MAX, rng);
                             let sun_shadow = Ray::new_at_time(rec.p, sun_sample, ray.time);
                             let tr = world.transmittance(&sun_shadow, 0.001, f32::INFINITY);
-                            if tr > 0.0 {
+                            if tr > 0.0 && sun_sample.dot(rec.normal) > 0.0 {
                                 let brdf = rec.mat.scattering_pdf(&ray, &rec, &sun_shadow);
                                 if brdf > 0.0 {
                                     let sun_pdf   = 1.0 / sun_solid_angle();
                                     let sun_color = background.eval(sun_sample);
-                                    let area_pdf  = if lights.objects.is_empty() { 0.0 }
-                                                    else { lights.pdf_value(rec.p, sun_sample, ray.time) };
-                                    let mis_d     = sun_pdf * sun_pdf + brdf * brdf + area_pdf * area_pdf;
-                                    color += throughput * tr * sr.attenuation * brdf * sun_pdf * sun_color / mis_d;
+                                    let weight    = power_heuristic(sun_pdf, cpdf.value(sun_sample));
+                                    color += throughput * tr * sr.attenuation * sun_color * (brdf * weight / sun_pdf);
                                 }
                             }
                         }
@@ -849,23 +914,18 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                         if env_pdf > 0.0 {
                             let shadow = Ray::new_at_time(rec.p, env_dir, ray.time);
                             let tr = world.transmittance(&shadow, 0.001, f32::INFINITY);
-                            if tr > 0.0 {
+                            if tr > 0.0 && env_dir.dot(rec.normal) > 0.0 {
                                 let brdf = rec.mat.scattering_pdf(&ray, &rec, &shadow);
                                 if brdf > 0.0 {
-                                    let area_pdf = if lights.objects.is_empty() { 0.0 }
-                                                   else { lights.pdf_value(rec.p, env_dir, ray.time) };
                                     let env_color = background.env_eval(env_dir);
-                                    let mis_d = env_pdf * env_pdf + brdf * brdf + area_pdf * area_pdf;
-                                    color += throughput * tr * sr.attenuation * brdf * env_pdf * env_color / mis_d;
+                                    let weight = power_heuristic(env_pdf, cpdf.value(env_dir));
+                                    color += throughput * tr * sr.attenuation * env_color * (brdf * weight / env_pdf);
                                 }
                             }
                         }
                     }
 
                     // ── Indirect lighting: cosine-weighted BRDF sample ────────────
-                    // Also compute the MIS weight for the case where this ray hits a
-                    // light next iteration: w_brdf = p_brdf² / (p_brdf² + Σ p_nee²).
-                    let cpdf     = CosinePdf::new(rec.mat.shading_normal(&rec));
                     let ind_dir  = cpdf.generate(rng);
                     let pdf_val  = cpdf.value(ind_dir);
                     if pdf_val <= 0.0 { break; }
@@ -877,21 +937,9 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                     // through — absorb it instead.
                     if ind_dir.dot(rec.normal) <= 0.0 { break; }
 
-                    // Sum of SQUARES of every NEE strategy's pdf (power heuristic β=2
-                    // over multiple techniques) — NOT the square of the sum — so that
-                    // w_brdf + Σ w_nee = 1 for any given direction.
-                    let nee_pdf_sq = {
-                        let area = if lights.objects.is_empty() { 0.0 }
-                                   else { lights.pdf_value(rec.p, ind_dir, ray.time) };
-                        let sun  = sun_pdf_value(ind_dir, background);
-                        let env  = env_pdf_value(ind_dir, background);
-                        area*area + sun*sun + env*env
-                    };
-                    prev_mis_w_brdf = (pdf_val * pdf_val) / (pdf_val * pdf_val + nee_pdf_sq).max(1e-8);
-
                     throughput    *= sr.attenuation * (scat_pdf / pdf_val);
                     ray            = scattered;
-                    prev_specular  = false;
+                    prev_diffuse_pdf = Some(pdf_val);
                 }
 
                 if depth >= 2 {

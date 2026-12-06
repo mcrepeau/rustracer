@@ -552,6 +552,9 @@ fn trace_photon(
                     let pk = peak(power);
                     if pk > power_clamp { power *= power_clamp / pk; }
                 }
+                // A mixed material only deposits on its selected diffuse
+                // branch. Restore the incident flux in expectation.
+                power *= rec.mat.caustic_deposit_weight(&ray, &rec);
                 let nor = rec.normal;
                 return Some(KdPhoton {
                     pos:   [rec.p.x, rec.p.y, rec.p.z],
@@ -655,6 +658,49 @@ mod tests {
             relative_error * 100.0);
         assert!((measured_irradiance.y - measured_irradiance.x).abs() < 1e-5);
         assert!((measured_irradiance.z - measured_irradiance.x).abs() < 1e-5);
+    }
+
+    #[test]
+    fn planar_mirror_caustic_preserves_energy_at_a_mixed_pbr_receiver() {
+        use crate::material::PbrMaterial;
+        use crate::renderer::{ray_color, Background};
+
+        let albedo = 0.8;
+        let metallic = 0.5;
+        let material = Arc::new(PbrMaterial {
+            albedo: Color::new(albedo, albedo, albedo),
+            metallic,
+            clearcoat: 0.8,
+            ..PbrMaterial::default()
+        });
+        let (world, probe) = planar_mirror_fixture(material.clone());
+        let map = planar_mirror_map(&world);
+        let normal = Vec3::new(0.0, 1.0, 0.0);
+        let irradiance_over_pi = map.irradiance_scaled(probe, normal, 1.0).x;
+        let expected_irradiance = 0.8 * 0.5;
+        let irradiance = irradiance_over_pi * PI;
+        println!("PBR floor incident irradiance: measured {irradiance:.6}, expected {expected_irradiance:.6}");
+        assert!((irradiance / expected_irradiance - 1.0).abs() < 0.05,
+            "mixed receiver incident irradiance {irradiance:.6}, expected {expected_irradiance:.6}");
+
+        // Reuse the map with just the receiving plane to isolate the first
+        // camera gather. There is no direct or indirect light in this fixture.
+        let receiver = InfinitePlane::new(Vec3::default(), normal, 0.0, 0.0, material);
+        let camera_ray = Ray::new(probe + normal, -normal);
+        let lights = HittableList::new();
+        let background = Background::Solid(Color::default());
+        let maps = PhotonMaps::new(vec![map]);
+        let mut rng = SmallRng::seed_from_u64(43);
+        let samples = 20_000;
+        let mut sum = 0.0;
+        for _ in 0..samples {
+            sum += f64::from(ray_color(&camera_ray, &receiver, &background, &lights, 1.0, Some(&maps), 1.0, 1, &mut rng).x);
+        }
+        let radiance = sum / f64::from(samples);
+        let expected_radiance = f64::from(irradiance_over_pi * albedo * (1.0 - metallic));
+        println!("PBR floor outgoing radiance: measured {radiance:.6}, expected {expected_radiance:.6}");
+        assert!((radiance / expected_radiance - 1.0).abs() < 0.025,
+            "mixed receiver outgoing radiance {radiance:.6}, expected {expected_radiance:.6}");
     }
 
     #[test]

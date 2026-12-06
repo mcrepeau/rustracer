@@ -35,6 +35,10 @@ pub trait Material: Send + Sync {
     /// Specular, transmissive, and emissive materials return false (default).
     fn can_receive_caustics(&self) -> bool { false }
 
+    /// Inverse probability of selecting a diffuse lobe at a caustic deposit.
+    /// Called only after selecting that lobe on a caustic receiver.
+    fn caustic_deposit_weight(&self, _ray: &Ray, _rec: &HitRecord<'_>) -> f32 { 1.0 }
+
     /// True for specular reflective/refractive materials (dielectrics, metals)
     /// that can CAST caustics.  Used to size the photon-emission disk so photons
     /// concentrate on the casters instead of the whole scene.  Default false.

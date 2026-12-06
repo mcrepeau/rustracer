@@ -184,6 +184,22 @@ impl PbrMaterial {
             metallic:  self.metallic_at(rec.u, rec.v),
         })
     }
+
+    fn lobe_probabilities(&self, cos_o: f32, f0: Color, metallic: f32) -> (f32, f32) {
+        // Raise the sampling probability of dim lobes to reduce variance.
+        // The scatter weights divide by the actual selection probability.
+        let coat = if self.clearcoat > 1e-3 {
+            (schlick(cos_o, 1.0 / 1.5_f32) * self.clearcoat).max(0.12 * self.clearcoat)
+        } else {
+            0.0
+        };
+        let spec = if metallic > 0.999 {
+            1.0
+        } else {
+            schlick_color(cos_o, f0).luminance().clamp(0.04, 0.9)
+        };
+        (coat, spec)
+    }
 }
 
 impl Material for PbrMaterial {
@@ -205,24 +221,7 @@ impl Material for PbrMaterial {
         let f0    = Color::new(0.04, 0.04, 0.04) * (1.0 - metallic)
                   + albedo * metallic;
 
-        // Clearcoat lobe: dielectric IOR 1.5 (F0 = 0.04), scaled by clearcoat weight.
-        // The Fresnel at normal incidence is only ~4%, making the clearcoat very rarely
-        // sampled and the individual contributions very bright — high variance.  We clamp
-        // the sampling probability to a minimum of 12% × clearcoat while dividing the
-        // weight by the same clamped value, so the mean is exactly preserved.
-        let p_coat = if self.clearcoat > 1e-3 {
-            (schlick(cos_o, 1.0 / 1.5_f32) * self.clearcoat).max(0.12 * self.clearcoat)
-        } else {
-            0.0
-        };
-
-        // Base specular probability from Fresnel at the view angle.
-        let f_approx = schlick_color(cos_o, f0);
-        let p_spec = if metallic > 0.999 {
-            1.0_f32
-        } else {
-            f_approx.luminance().clamp(0.04, 0.9)
-        };
+        let (p_coat, p_spec) = self.lobe_probabilities(cos_o, f0, metallic);
 
         if rng.gen::<f32>() < p_coat {
             // ── Clearcoat specular (isotropic VNDF) ──────────────────────────
@@ -411,13 +410,7 @@ impl Material for PbrMaterial {
         let f0  = Color::new(0.04, 0.04, 0.04) * (1.0 - metallic)
                 + albedo * metallic;
 
-        let p_coat = if self.clearcoat > 1e-3 {
-            (schlick(cos_o, 1.0 / 1.5_f32) * self.clearcoat).max(0.12 * self.clearcoat)
-        } else { 0.0 };
-        let f_approx = schlick_color(cos_o, f0);
-        let p_spec   = if metallic > 0.999 { 1.0_f32 } else {
-            f_approx.luminance().clamp(0.04, 0.9)
-        };
+        let (p_coat, p_spec) = self.lobe_probabilities(cos_o, f0, metallic);
 
         let mut pdf = 0.0;
 
@@ -450,7 +443,15 @@ impl Material for PbrMaterial {
     }
 
     fn albedo_hint(&self, u: f32, v: f32, _p: Point3) -> Color { self.albedo_at(u, v) }
-    fn can_receive_caustics(&self) -> bool { self.metallic < 0.999 }
+    fn can_receive_caustics(&self) -> bool { self.metallic <= 0.999 || self.metallic_tex.is_some() }
+
+    fn caustic_deposit_weight(&self, ray: &Ray, rec: &HitRecord<'_>) -> f32 {
+        let p = self.params(rec);
+        let cos_o = (-ray.direction).unit().dot(p.normal);
+        let f0 = Color::new(0.04, 0.04, 0.04) * (1.0 - p.metallic) + p.albedo * p.metallic;
+        let (p_coat, p_spec) = self.lobe_probabilities(cos_o, f0, p.metallic);
+        1.0 / ((1.0 - p_coat) * (1.0 - p_spec))
+    }
 }
 
 
