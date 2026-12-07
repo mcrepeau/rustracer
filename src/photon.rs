@@ -538,15 +538,12 @@ fn trace_photon(
     power:  Color,
     rng:    &mut SmallRng,
 ) -> Option<KdPhoton> {
-    let mut pos          = origin;
-    let mut dir          = dir;
-    let mut power        = power;
-    let mut spec_depth   = 0u32;
-    let wavelength       = rng.gen_range(380.0_f32..700.0);
+    let mut ray = Ray::new(origin, dir);
+    ray.wavelength = rng.gen_range(380.0_f32..700.0);
+    let mut power = power;
+    let mut spec_depth = 0u32;
 
     for _ in 0..PHOTON_MAX_DEPTH {
-        let mut ray = Ray::new_at_time(pos, dir, 0.0);
-        ray.wavelength = wavelength;
         let rec = world.hit(&ray, 0.001, f32::INFINITY)?;
         let sr  = rec.mat.scatter(&ray, &rec, rng)?;
 
@@ -555,8 +552,7 @@ fn trace_photon(
             // plain (non-spectral) glass included.  Spectral CMF spikes are handled
             // by the max-channel clamp at storage below.
             power     *= sr.attenuation;
-            pos        = sr.ray.origin;
-            dir        = sr.ray.direction;
+            ray        = sr.ray;
             spec_depth += 1;
         } else {
             if spec_depth > 0 && rec.mat.can_receive_caustics() {
@@ -590,7 +586,7 @@ mod tests {
     use super::*;
     use crate::bvh::BvhTree;
     use crate::hittable::{HitRecord, HittableList, Material, ScatterRecord};
-    use crate::material::{Dielectric, Lambertian};
+    use crate::material::{Dielectric, Lambertian, SpectralDielectric};
     use crate::plane::InfinitePlane;
     use crate::quad::Quad;
     use crate::ray::Ray;
@@ -602,6 +598,31 @@ mod tests {
 
     fn diffuse() -> Arc<dyn Material> {
         Arc::new(Lambertian { texture: Texture::from(Color::new(0.7, 0.7, 0.7)) })
+    }
+
+    fn sphere_above_floor(sphere_material: Arc<dyn Material>) -> HittableList {
+        let mut world = HittableList::new();
+        world.add(InfinitePlane::new(
+            Point3::default(), Vec3::new(0.0, 1.0, 0.0), 0.0, 0.0, diffuse(),
+        ));
+        world.add(Sphere::new(Point3::new(0.0, 1.0, 0.0), 0.3, sphere_material));
+        world
+    }
+
+    #[test]
+    fn transmitted_photon_applies_spectral_tint_once() {
+        let world = sphere_above_floor(Arc::new(SpectralDielectric {
+            cauchy_b: 1.0, cauchy_c: 0.0, absorption: Color::default(),
+        }));
+        // Unit IOR guarantees transmission through both interfaces.
+        let mut rng = SmallRng::seed_from_u64(17);
+        let wavelength = rng.clone().gen_range(380.0_f32..700.0);
+        let expected = crate::spectrum::spectral_fire_rgb(wavelength);
+        let deposit = trace_photon(
+            &world, Point3::new(0.0, 2.0, 0.0), Vec3::new(0.0, -1.0, 0.0),
+            None, Color::new(1.0, 1.0, 1.0), &mut rng,
+        ).expect("transmitted photon reaches the floor");
+        assert_eq!(deposit.power, [expected.x, expected.y, expected.z]);
     }
 
     struct PerfectTestMirror { reflectance: f32 }

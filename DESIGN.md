@@ -102,7 +102,9 @@ construction and exclude denoising. The `gem-final` preset uses the
   blended across dark texels. Temperature-specified area lights use their
   average RGB emission for photon power; the photon pass does not yet sample
   their full blackbody spectrum per photon.
-- **Deposits and gather.** A photon is stored at a diffuse surface only after
+- **Deposits and gather.** Photons carry the scattered ray state across
+  bounces, so the dispersive tint is applied only once along each path.
+  A photon is stored at a diffuse surface only after
   at least one specular/transmissive bounce and when the material can receive
   caustics. A balanced kd-tree gathers deposits with an Epanechnikov kernel;
   the kernel is normalized for the renderer's irradiance-to-radiance
