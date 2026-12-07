@@ -99,7 +99,12 @@ construction and exclude denoising. The `gem-final` preset uses the
   point for caustic geometry. Environment photons sample the environment's
   direction proposal and carry `L(direction) / pdf(direction)` power. All
   configured quad area lights also emit cosine-weighted photons, including
-  when an environment or physical-sun source is active. The photon budget in
+  when an environment or physical-sun source is active. Each quad emits from
+  both faces, matching its radiance in camera hits and direct-light samples.
+  Photon emission chooses a face with probability 1/2 and divides the total
+  flux `2π × radiance × area` by the emitted count. A clear-interface test
+  checks that one face's flux reaches the floor from either winding.
+  The photon budget in
   `[caustics].num_photons` is shared evenly across active sources by default,
   with each map normalized by its own allocation. Environment sampling's
   proposal supports radiance reconstructed by the bilinear lookup, including energy

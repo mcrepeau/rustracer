@@ -279,7 +279,7 @@ impl PhotonMap {
         Self::from_nodes(photons, gather_radius, PhotonEmitter::Environment)
     }
 
-    /// Trace `num_photons` emitted as a Lambertian source from a quad and build.
+    /// Trace `num_photons` from both sides of a Lambertian quad and build the map.
     /// `clamp_power` disables the storage clamp for a higher-variance estimate.
     pub fn build_from_quad_seeded(
         world:         &dyn Hittable,
@@ -295,9 +295,11 @@ impl PhotonMap {
     ) -> Self {
         let cross     = light_u.cross(light_v);
         let quad_area = cross.length();
-        let normal    = cross / quad_area; // unit normal, emission side
+        let normal    = cross / quad_area;
         let (t_axis, b_axis) = normal.onb();
-        let power     = light_color * (quad_area * PI / num_photons as f32);
+        // Each face emits π L A. Choose either face with probability 1/2 and
+        // carry the total flux divided by the number of emitted photons.
+        let power = light_color * (2.0 * PI * quad_area / num_photons as f32);
         let power_clamp = clamp_power.then(|| 32.0 * peak(power));
 
         let mut photons: Vec<KdPhoton> = (0..num_photons)
@@ -312,10 +314,12 @@ impl PhotonMap {
                 let cos_theta = rng.gen::<f32>().sqrt();
                 let sin_theta = (1.0 - cos_theta * cos_theta).sqrt();
                 let phi       = 2.0 * PI * rng.gen::<f32>();
-                // Cosine-weighted hemisphere sample in the quad's own frame.
+                // Camera hits and light sampling see the same radiance from
+                // either face, so both hemispheres participate in the map.
+                let side = if rng.gen::<bool>() { 1.0 } else { -1.0 };
                 let dir = sin_theta * phi.cos() * t_axis
                         + sin_theta * phi.sin() * b_axis
-                        + cos_theta * normal;
+                        + (side * cos_theta) * normal;
                 trace_photon(world, origin, dir, power_clamp, power, &mut rng)
             })
             .collect();
@@ -653,6 +657,32 @@ mod tests {
         assert!(env_map(&open).nodes.iter().any(|photon| photon.power[0] > 0.0));
         assert!(env_map(&blocked).nodes.iter().all(|photon| photon.power == [0.0; 3]),
             "the ceiling blocks every powered environment photon");
+    }
+
+    #[test]
+    fn quad_photon_flux_is_normalized_on_both_sides() {
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        let mut world = HittableList::new();
+        world.add(InfinitePlane::new(Point3::default(), up, 0.0, 0.0, diffuse()));
+        // Every downward photon crosses this unit-IOR interface without loss
+        // and deposits on the floor. Every upward photon escapes.
+        world.add(InfinitePlane::new(
+            up, up, 0.0, 0.0, Arc::new(Dielectric { ir: 1.0 }),
+        ));
+
+        let origin = Point3::new(-1.0, 2.0, -1.0);
+        let x = Vec3::new(2.0, 0.0, 0.0);
+        let z = Vec3::new(0.0, 0.0, 2.0);
+        let radiance = Color::new(1.0, 1.0, 1.0);
+        let expected = f64::from(4.0 * PI);
+        for (u, v) in [(x, z), (z, x)] {
+            let map = PhotonMap::build_from_quad_seeded(
+                &world, 0, origin, u, v, radiance, 40_000, 0.04, false, 7,
+            );
+            let deposited: f64 = map.nodes.iter().map(|node| f64::from(node.power[0])).sum();
+            assert!((deposited / expected - 1.0).abs() < 0.03,
+                "expected one face's flux ({expected}), got {deposited} for normal {:?}", u.cross(v));
+        }
     }
 
     struct PerfectTestMirror { reflectance: f32 }

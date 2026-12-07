@@ -311,7 +311,7 @@ Caustics are the bright, curved light patterns formed when light focuses through
 - Epanechnikov kernel density estimation
 - Hemisphere normal filtering rejects photons whose stored normal opposes the shading normal — no caustic leakage through opaque geometry
 - Photons are stored after any specular bounce (plain glass included, not just spectral materials)
-- Emitters: the physical sun when above the horizon, the luminance-sampled environment map, and every configured `[[lights]]` quad; each source has its own map and local-support tracking so one source does not suppress another's path-traced contribution
+- Emitters: the physical sun when above the horizon, the luminance-sampled environment map, and both faces of every configured `[[lights]]` quad. Each source has its own map and local-support tracking so one source does not suppress another's path-traced contribution.
 - The sun/env emission disk is sized from caustic-caster bounds, falling back to finite photon bounds (`Hittable::photon_bounds()`; infinite planes are excluded), so plane-floor scenes get a tight disk and a populated map instead of wasting most photons
 
 ### Backgrounds
