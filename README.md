@@ -80,6 +80,11 @@ regular 169-spp budget and a uniform OIDN blend when enabled. An explicit
 `--samples` sets the whole-frame count or adaptive cap. An explicit
 `--denoise` sets a uniform blend.
 
+Use `gem-final` as the default for finished gem renders. It budgets at least
+16 million photons when photon mapping is active, and scenes generated from reports
+scale the gather radius to 3% of the gem's width. Larger scene budgets and
+explicit `--caustic-photons` values take precedence.
+
 Add your own by dropping a file in `presets/` (or anywhere, via `--config PATH`).
 
 Generated scene TOMLs describe the *world* (floor, backdrop, lights), while

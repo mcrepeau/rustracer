@@ -162,6 +162,10 @@ were slightly closer to the 1024-spp comparisons.
   sharper spatial detail but is noisier/sparser at fixed photon count; a larger
   radius smooths noise while blurring the caustic and increasing bandwidth
   bias. Tune the pair together for the scene's world scale and target detail.
+  For finished gem renders, `gem-final` sets a 16M-photon minimum on enabled
+  scene maps with a positive budget. Larger scene budgets and explicit
+  `--caustic-photons` values take precedence. The report generator sets
+  the radius to 3% of the stone's width in scene units.
   `photon_clamp` in renderer config/presets (default on) or CLI
   `--no-photon-clamp` controls a separate max-channel storage clamp, capped at
   32 times the estimated mean per-photon peak power before the diffuse lobe
@@ -292,6 +296,13 @@ in the crop. The key softbox returned positive power for 20.3% of seed-point
 pairs at 8M and 41.6% at 32M. Some points are physically outside its caustic
 footprint. The coverage increase still identifies a practical target for more
 efficient softbox photon emission.
+
+In two paired-seed hard-light shots at 896×896, raising the budget from 8M to
+16M at the existing radius reduced finished floor luminance variation by
+25% on the step cut and 32% on the close round brilliant. The finished
+studio images at 640×640 changed little. Their wall time rose by 13% for the
+round and 18% for the oval. At 32M those increases were 31% and 51%,
+respectively, which favored 16M for the general gem preset.
 
 ## Adaptive sampling
 

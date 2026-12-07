@@ -162,6 +162,7 @@ pub(crate) struct RenderArgs {
     pub(crate) no_photon_map:    bool,
     pub(crate) caustic_source:   Option<PhotonSourceId>,
     pub(crate) caustic_num_photons: Option<u32>,
+    pub(crate) caustic_min_photons: u32,
     pub(crate) caustic_weights: Option<Vec<(PhotonSourceId, u32)>>,
     pub(crate) caustic_gather_radius: Option<f32>,
     pub(crate) photon_seed:      u64,
@@ -210,6 +211,7 @@ impl Default for RenderArgs {
             no_photon_map:   false,
             caustic_source:  None,
             caustic_num_photons: None,
+            caustic_min_photons: 0,
             caustic_weights: None,
             caustic_gather_radius: None,
             photon_seed:     0,
@@ -507,7 +509,12 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
     let mut scene = scene_file::load_with(&args.scene, args.spin).map_err(|e| {
         format!("Failed to load '{}': {e}\nScenes are .toml files - e.g. --scene scenes/scene.toml", args.scene)
     })?;
-    if let Some(n) = args.caustic_num_photons { scene.caustic_num_photons = n; }
+    let scene_photons = scene.caustic_num_photons;
+    if let Some(n) = args.caustic_num_photons {
+        scene.caustic_num_photons = n;
+    } else if scene.enable_caustics && scene_photons > 0 {
+        scene.caustic_num_photons = scene_photons.max(args.caustic_min_photons);
+    }
     if let Some(r) = args.caustic_gather_radius { scene.caustic_gather_radius = r; }
     let photon_map_build_time = if !args.no_photon_map {
         let build_start = Instant::now();
@@ -515,7 +522,9 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
             args.photon_clamp, args.photon_seed, args.caustic_weights.as_deref(),
         ).map_err(|e| format!("Failed to allocate caustic photons: {e}"))?;
         let elapsed = build_start.elapsed();
-        if !budgets.is_empty() && (args.caustic_weights.is_some() || !scene.caustic_weights.is_empty()) {
+        if !budgets.is_empty() && (scene.caustic_num_photons != scene_photons
+            || args.caustic_weights.is_some() || !scene.caustic_weights.is_empty())
+        {
             let labels: Vec<_> = budgets.iter().map(|(source, count)| format!("{source}={count}")).collect();
             println!("Photon allocation: {}", labels.join(", "));
         }

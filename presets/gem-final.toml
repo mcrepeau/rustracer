@@ -6,6 +6,8 @@ spectral_bundles = 4
 denoise = 0.95
 firefly_clamp = 0
 tonemapper = "aces"
+# Budget floor for enabled scene photon maps.
+caustic_min_photons = 16_000_000
 
 [gem_sampling]
 gem = 289

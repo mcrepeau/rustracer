@@ -51,6 +51,7 @@ pub struct RenderConfig {
     pub min_samples:     Option<u32>,
     pub no_photon_map:   Option<bool>,
     pub photon_clamp:    Option<bool>,
+    pub caustic_min_photons: Option<u32>,
     pub firefly_clamp:   Option<f32>,
     pub aperture:        Option<f32>,
     pub focus_dist:      Option<f32>,
@@ -124,6 +125,7 @@ impl RenderConfig {
         if let Some(v) = self.min_samples      { r.min_samples = v; }
         if let Some(v) = self.no_photon_map    { r.no_photon_map = v; }
         if let Some(v) = self.photon_clamp     { r.photon_clamp = v; }
+        if let Some(v) = self.caustic_min_photons { r.caustic_min_photons = v; }
         if let Some(v) = self.firefly_clamp    { r.firefly.clamp = v; }
         if let Some(v) = self.aperture         { r.aperture = Some(v); }
         if let Some(v) = self.focus_dist       { r.focus_dist = Some(v); }
@@ -182,6 +184,7 @@ mod tests {
             convergence_pct = 98.5
             min_samples = 64
             no_photon_map = true
+            caustic_min_photons = 16000000
             firefly_clamp = 12.0
             aperture = 0.04
             focus_dist = 5.0
@@ -204,6 +207,7 @@ mod tests {
         assert!((r.convergence_pct - 98.5).abs() < 1e-6);
         assert_eq!(r.min_samples, 64);
         assert!(r.no_photon_map);
+        assert_eq!(r.caustic_min_photons, 16_000_000);
         assert!((r.firefly.clamp - 12.0).abs() < 1e-6);
         assert!((r.aperture.unwrap() - 0.04).abs() < 1e-6);
         assert!((r.vignette - 0.3).abs() < 1e-6);
