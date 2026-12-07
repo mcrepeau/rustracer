@@ -1,12 +1,6 @@
-# Preset "final": shipping still quality. 256 spp x 4 spectral bundles + OIDN 0.8,
-# firefly clamp OFF. The clamp (default 8x running mean) clips gem glints -- a
-# diamond's sparkle looks like fireflies to it -- so finals render with
-# firefly_clamp = 0. The k=4 wavelength bundles make that safe: each path's
-# contribution is the average of four per-wavelength sub-paths, so a lone
-# hero-wavelength spike can no longer produce a firefly -- extreme samples need
-# all four wavelengths bright at once. Cost is ~3.5x vs k=1 at the same spp
-# (effective per-wavelength count 1024); use --spectral-bundles 1 --samples 1024
-# for the same quality at ~10% less time if a render must be rushed.
+# Preset "final": 256 camera samples, two spectral bundles, and 90% OIDN.
+# Keep the camera firefly clamp off so bright gem glints retain their energy.
+# Spectral bundles reduce color variance in dispersive paths.
 # `denoise` needs the denoise feature (cargo build --release --features denoise);
 # without the feature this key is ignored and the render is raw.
 samples = 256

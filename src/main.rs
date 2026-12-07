@@ -261,7 +261,7 @@ fn print_help() {
     println!("RENDER OPTIONS:");
     println!("  --scene <path.toml>  Scene file to render (default: scenes/scene.toml, or renderer.toml `scene`)");
     println!("  --config <path.toml> Settings file (default: ./renderer.toml when present)");
-    println!("  --preset <name>      Named settings file presets/<name>.toml: preview, final, reference");
+    println!("  --preset <name>      Named settings file presets/<name>.toml: preview, final, gem-final, reference");
     println!("  --samples <n>        Samples per pixel (default: scene maximum; with --adaptive, the hard SPP cap)");
     println!("  --width  <n>         Output width  in pixels (default: {WIDTH})");
     println!("  --height <n>         Output height in pixels (default: {HEIGHT})");

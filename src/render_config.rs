@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn shipped_presets_parse() {
         // cargo test runs with CWD = crate root, so presets/*.toml resolve
-        for name in ["preview", "final", "reference"] {
+        for name in ["preview", "final", "gem-final", "reference"] {
             let (cfg, path) = load_preset(name).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(path.ends_with(&format!("presets/{name}.toml")));
             let mut r = RenderArgs::default();

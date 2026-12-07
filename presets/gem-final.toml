@@ -1,0 +1,8 @@
+# Gem stills with more spectral samples through dispersive facets.
+# 169 spp (13x13 strata) matched the general final's render time on
+# the 1080x1080 round brilliant studio shot.
+samples = 169
+spectral_bundles = 4
+denoise = 0.9
+firefly_clamp = 0
+tonemapper = "aces"

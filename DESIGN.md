@@ -70,6 +70,19 @@ equal-time fire-fringe noise ~16% lower in the low-spp regime (16-64 spp),
 a wash at 256 spp. Kept opt-in: the win is real but modest, previews are
 OIDN-denoised anyway, and the photon pass remains single-wavelength.
 
+The current `final` preset uses two bundles. A later round brilliant test
+at 512×512 held the weighted 8M photon map fixed and varied three camera
+seeds. The mean pass times were 13.8 s for 400 spp with one wavelength,
+13.0 s for 256 spp with two bundles, and 13.3 s for 196 spp with four bundles.
+Compared with two bundles, four lowered raw gem-interior RGB error by 9%
+and denoised error by 5% against the linear mean of two independent
+1024-spp renders. Raw variation across camera seeds was 10% lower in the
+colored facets, while it was 6% higher on the floor. At 1080×1080, one run
+with four bundles took 57.8 s at 196 spp and 49.4 s at 169 spp. The
+256-spp, two-bundle comparison took 50.0 s. These times include map
+construction and exclude denoising. The `gem-final` preset uses the
+169-spp, four-bundle settings and keeps the 90% denoise blend.
+
 ## Photon-map caustics (`src/photon.rs`)
 
 - **Emission and normalization.** The photon disk is sized to caustic-caster
@@ -224,6 +237,11 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   honest speckle in smooth gradients; `1.0` maximally smooths but produces
   soft "photoshop" blotches in flat areas at low spp — inherent denoiser
   behaviour, not an aux bug (verified aux on/off).
+- In the 512×512 round brilliant comparison above, 90% OIDN reduced
+  gem-interior RGB error from 16.68 to 11.15 levels on the 0–255 display
+  scale. A 75% blend slightly improved the facet-edge error but left more
+  variation on flat facets. Full blending smoothed the floor caustic edges
+  further. The 90% setting balances those effects for the final preset.
 
 ## Gem geometry and placement
 
