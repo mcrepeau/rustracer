@@ -158,6 +158,19 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   the raw map estimator, not physical ground-truth validation or proof that
   camera-path overlap handling is unbiased. Probe commands and CSV semantics
   are documented in README.md.
+- **Mapped caustic image check.** On the round brilliant `702531654.toml`
+  at spin 124°, camera seed 7, 640×640 and 128 spp, the linear
+  `--caustic-pfm` output isolates a bright green floor spot at pixel
+  (288, 593), measured from the top left. The environment map supplies
+  virtually all the mapped RGB in that spot. With radius 0.03 and 8M
+  unclamped photons, its local green excess disappears almost entirely
+  when changing photon seed 0 to 104729 or 209759. Raising the budget to
+  32M at seed 0 reduces the excess by 75%. At the same 8M budget, increasing
+  the radius to 0.045 spreads the spot and lowers its peak, while the
+  existing photon power clamp reduces the spot's excess by 88% and changes
+  the mean caustic luminance just below the gem by about 0.5% for this seed.
+  The broad caustic pattern persists across seeds. The isolated spot behaves
+  like a rare, high-power deposit spread by the gather kernel.
 
 ## Fireflies and clamping
 

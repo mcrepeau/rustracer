@@ -81,7 +81,7 @@ fn bench_scene(scene: &SceneData, scratch: &mut Vec<Color>, samples: u32) -> Dur
     let strata = compute_strata(samples);
     let t0 = Instant::now();
     for s in 0..samples {
-        render_tiles(scratch, None, s, strata, WIDTH, HEIGHT, &camera, world, &scene.background, &scene.lights, 1.0, scene.photon_map.as_deref(), None, 1, 0);
+        render_tiles(scratch, None, s, strata, WIDTH, HEIGHT, &camera, world, &scene.background, &scene.lights, 1.0, scene.photon_map.as_deref(), None, 1, 0, None);
     }
     t0.elapsed()
 }
@@ -153,6 +153,7 @@ pub(crate) struct RenderArgs {
     pub(crate) exposure:   f32,
     pub(crate) output:     Option<String>,
     pub(crate) linear_pfm: Option<String>,
+    pub(crate) caustic_pfm: Option<String>,
     pub(crate) tonemapper: ToneMapper,
     pub(crate) adaptive:         bool,
     pub(crate) convergence_pct:  f32,
@@ -198,6 +199,7 @@ impl Default for RenderArgs {
             exposure:        1.0,
             output:          None,
             linear_pfm:      None,
+            caustic_pfm:     None,
             tonemapper:      ToneMapper::AgX,
             adaptive:        false,
             convergence_pct: 99.0,
@@ -264,6 +266,7 @@ fn print_help() {
     println!("  --exposure <f>       Exposure multiplier     (default: 1.0)");
     println!("  --output <path>      Output PNG path (default: auto-generated)");
     println!("  --linear-pfm <path>  Also save raw linear RGB radiance as a PFM diagnostic");
+    println!("  --caustic-pfm <path>  Also save the mapped caustic contribution as a linear RGB PFM");
     println!("  --tonemapper <name>  agx or aces             (default: agx)");
     println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
     println!("  --animate            Render the scene animation (stills are the default)");
@@ -335,6 +338,7 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--exposure"   => r.exposure = val!().parse::<f32>().map_err(|e| format!("--exposure: {e}"))?,
             "--output"     => r.output   = Some(val!()),
             "--linear-pfm" => r.linear_pfm = Some(val!()),
+            "--caustic-pfm" => r.caustic_pfm = Some(val!()),
             "--tonemapper" => r.tonemapper = match val!().to_lowercase().as_str() {
                 "agx"  => ToneMapper::AgX,
                 "aces" => ToneMapper::Aces,
@@ -469,6 +473,16 @@ fn write_caustic_probe_grid(
 }
 
 fn run_render(args: RenderArgs) {
+    if let Some(path) = &args.caustic_pfm {
+        if args.animate || args.caustic_probe_grid.is_some() {
+            eprintln!("Error: --caustic-pfm requires a still image render");
+            std::process::exit(1);
+        }
+        if args.linear_pfm.as_ref() == Some(path) || args.output.as_ref() == Some(path) {
+            eprintln!("Error: --caustic-pfm requires a separate output path");
+            std::process::exit(1);
+        }
+    }
     let mut scene = match scene_file::load_with(&args.scene, args.spin) {
         Ok(s)  => s,
         Err(e) => {
@@ -586,6 +600,9 @@ fn run_render(args: RenderArgs) {
     // ── Per-frame loop ────────────────────────────────────────────────────────
     let mut accumulator = vec![Color::default(); n_px];
     let mut scratch     = vec![Color::default(); n_px];
+    let mut caustic_buffers = args.caustic_pfm.as_ref().map(|_| {
+        (vec![Color::default(); n_px], vec![Color::default(); n_px])
+    });
 
     let adaptive        = args.adaptive;
     let convergence_pct = args.convergence_pct;
@@ -648,10 +665,12 @@ fn run_render(args: RenderArgs) {
                          scene.world.as_ref(), &scene.background,
                          &scene.lights, 1.0,
                          scene.photon_map.as_deref(),
-                         frame_time, args.spectral_bundles, args.seed);
+                         frame_time, args.spectral_bundles, args.seed,
+                         caustic_buffers.as_mut().map(|(_, scratch)| scratch.as_mut_slice()));
 
             accumulate_sample(&mut accumulator, &scratch,
-                              &mut pixel_samples, &mut var_m2, &adap_conv, &args.firefly);
+                              &mut pixel_samples, &mut var_m2, &adap_conv, &args.firefly,
+                              caustic_buffers.as_mut().map(|(acc, scratch)| (acc.as_mut_slice(), scratch.as_slice())));
             s += 1;
 
             if adaptive && s >= min_samples {
@@ -687,7 +706,6 @@ fn run_render(args: RenderArgs) {
                      convergence_pct);
         }
         let actual_spp        = s;
-        let pixel_samples_opt = Some(pixel_samples);
 
         let elapsed = t0.elapsed();
         println!("\n\n  Render passes completed in {:.2}s  ({:.1} ms/spp)",
@@ -702,16 +720,25 @@ fn run_render(args: RenderArgs) {
         // ── Save (OIDN or raw) ────────────────────────────────────────────────
         // Preserve pre-optics, pre-tonemapping radiance for quantitative image
         // comparisons. Adaptive pixels are divided by their own sample counts.
-        let raw: Vec<Color> = accumulator.iter().enumerate()
-            .map(|(i, c)| {
-                let n = pixel_samples_opt.as_ref().map_or(actual_spp, |ps| ps[i]).max(1) as f32;
-                Color::new(c.x / n, c.y / n, c.z / n)
-            })
+        let raw: Vec<Color> = accumulator.iter().zip(&pixel_samples)
+            .map(|(&color, &count)| color / count.max(1) as f32)
             .collect();
         if let Some(path) = &args.linear_pfm {
             match save_pfm(path, &raw, args.width, args.height) {
                 Ok(()) => println!("Saved linear radiance {path}"),
                 Err(e) => eprintln!("Failed to save linear radiance '{path}': {e}"),
+            }
+        }
+        if let (Some(path), Some((mut caustics, _))) = (&args.caustic_pfm, caustic_buffers.take()) {
+            for (caustic, &count) in caustics.iter_mut().zip(&pixel_samples) {
+                *caustic /= count.max(1) as f32;
+            }
+            match save_pfm(path, &caustics, args.width, args.height) {
+                Ok(()) => println!("Saved mapped caustics {path}"),
+                Err(e) => {
+                    eprintln!("Failed to save mapped caustics '{path}': {e}");
+                    std::process::exit(1);
+                }
             }
         }
 
@@ -793,13 +820,24 @@ fn accumulate_sample(
     var_m2:        &mut [Color],
     adap_conv:     &[bool],
     ff:            &FireflyConfig,
+    caustics:      Option<(&mut [Color], &[Color])>,
 ) {
+    use rayon::iter::Either;
+    let caustic_samples = match caustics {
+        Some((acc, samples)) => {
+            debug_assert_eq!(acc.len(), scratch.len());
+            debug_assert_eq!(samples.len(), scratch.len());
+            Either::Left(acc.par_iter_mut().zip(samples.par_iter()).map(Some))
+        }
+        None => Either::Right((0..scratch.len()).into_par_iter().map(|_| None)),
+    };
     accumulator.par_iter_mut()
         .zip(scratch.par_iter())
         .zip(pixel_samples.par_iter_mut())
         .zip(var_m2.par_iter_mut())
         .zip(adap_conv.par_iter())
-        .for_each(|((((a, &sc), n), m2), &conv)| {
+        .zip(caustic_samples)
+        .for_each(|(((((a, &sc), n), m2), &conv), caustic)| {
             if conv { return; }
             // Drop non-finite samples entirely (no accumulate, no count): an inf/NaN
             // sample would otherwise poison the running mean and, via the firefly
@@ -819,11 +857,15 @@ fn accumulate_sample(
             // its first legitimate bright sample to ~0 and render black despite
             // a healthy true mean.
             let old_peak = old_mean.x.max(old_mean.y).max(old_mean.z);
-            let sc = if ff.clamp > 0.0 && old_n >= ff.min_samples {
+            let scale = if ff.clamp > 0.0 && old_n >= ff.min_samples {
                 let peak   = sc.x.max(sc.y).max(sc.z);
                 let thresh = (ff.clamp * old_peak).max(ff.abs_floor);
-                if peak > thresh { sc * (thresh / peak) } else { sc }
-            } else { sc };
+                if peak > thresh { thresh / peak } else { 1.0 }
+            } else { 1.0 };
+            let sc = sc * scale;
+            if let Some((acc, contribution)) = caustic {
+                *acc += *contribution * scale;
+            }
             *a  += sc;
             *n  += 1;
             // Per-channel Welford update: variance is tracked for R, G, B
@@ -1372,10 +1414,10 @@ fn main() {
                     let pm = if photon_map_on { scene.photon_map.as_deref() } else { None };
                     render_tiles(&mut scratch, conv_mask, samples, strata, win_w, win_h, &camera,
                                  scene.world.as_ref(), &scene.background, &scene.lights, bg_scale,
-                                 pm, None, spectral_bundles, 0);
+                                 pm, None, spectral_bundles, 0, None);
 
                     accumulate_sample(&mut accumulator, &scratch,
-                                      &mut pixel_samples, &mut var_m2, &adap_conv, &firefly);
+                                      &mut pixel_samples, &mut var_m2, &adap_conv, &firefly, None);
                     samples += 1;
 
                     if adaptive_on && samples >= min_adaptive_samples {
@@ -1473,10 +1515,10 @@ mod firefly_tests {
         // 4 dark samples first so min_samples is reached and mean ~ 0 (floor applies)
         for _ in 0..4 {
             scratch[0] = Color::new(0.0, 0.0, 0.0);
-            accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
+            accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff, None);
         }
         scratch[0] = Color::new(100.0, 100.0, 100.0);   // firefly
-        accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
+        accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff, None);
         // clamped to max(8*0, FIREFLY_ABS_FLOOR=1.0) = 1.0 peak
         assert!((acc[0].x / n[0] as f32 - 1.0 / 5.0).abs() < 1e-4, "mean should be 1/5=0.2, got {}", acc[0].x / n[0] as f32);
     }
@@ -1490,10 +1532,10 @@ mod firefly_tests {
         let ff = FireflyConfig { clamp: 16.0, abs_floor: 5.0, ..Default::default() };
         for _ in 0..4 {
             scratch[0] = Color::new(0.01, 0.01, 0.01);
-            accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
+            accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff, None);
         }
         scratch[0] = Color::new(0.0, 0.0, 60.0);   // blue firefly: lum = 4.33, peak = 60
-        accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
+        accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff, None);
         let mean = acc[0] / n[0] as f32;
         // thresh = max(16*0.01, 5.0) = 5.0 -> spike scaled to peak 5.0
         assert!(mean.z < 2.0, "blue spike must be clamped, mean.z = {mean:?}");
@@ -1506,10 +1548,29 @@ mod firefly_tests {
         let ff = FireflyConfig { clamp: 0.0, ..Default::default() };
         for _ in 0..4 {
             scratch[0] = Color::new(0.0, 0.0, 0.0);
-            accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
+            accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff, None);
         }
         scratch[0] = Color::new(100.0, 100.0, 100.0);
-        accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff);
+        accumulate_sample(&mut acc, &scratch, &mut n, &mut m2, &conv, &ff, None);
         assert!((acc[0].x / n[0] as f32 - 20.0).abs() < 1e-3, "spike must pass through unclamped: mean {}", acc[0].x / n[0] as f32);
+    }
+
+    #[test]
+    fn caustic_output_shares_the_beauty_clamp_and_sample_count() {
+        let mut beauty = [Color::default(); 3];
+        let mut caustics = [Color::default(); 3];
+        let mut counts = [4; 3];
+        let mut variance = [Color::default(); 3];
+        let bright = Color::new(4.0, 4.0, 4.0);
+        let samples = [bright, Color::new(f32::NAN, 0.0, 0.0), bright];
+        let caustic_samples = [Color::new(2.0, 2.0, 2.0); 3];
+        let converged = [false, false, true];
+        accumulate_sample(
+            &mut beauty, &samples, &mut counts, &mut variance, &converged,
+            &FireflyConfig::default(), Some((&mut caustics, &caustic_samples)),
+        );
+        assert_eq!(counts, [5, 4, 4]);
+        assert_eq!(beauty.map(|pixel| pixel.x), [1.0, 0.0, 0.0]);
+        assert_eq!(caustics.map(|pixel| pixel.x), [0.5, 0.0, 0.0]);
     }
 }

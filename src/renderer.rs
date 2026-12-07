@@ -693,13 +693,19 @@ impl CausticPathState {
 }
 
 pub fn ray_color(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMaps>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng) -> Color {
-    ray_color_with_state(r, world, background, lights, bg_scale, photon_map, pm_scale,
-                         bundle_k, rng, CausticPathState::default())
+    ray_color_with_state::<false>(r, world, background, lights, bg_scale, photon_map, pm_scale,
+                                  bundle_k, rng, CausticPathState::default()).beauty
 }
 
-fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMaps>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng, mut caustic_path: CausticPathState) -> Color {
+struct PathRadiance {
+    beauty: Color,
+    mapped_caustics: Color,
+}
+
+fn ray_color_with_state<const RECORD_CAUSTICS: bool>(r: &Ray, world: &dyn Hittable, background: &Background, lights: &HittableList, bg_scale: f32, photon_map: Option<&PhotonMaps>, pm_scale: f32, bundle_k: u32, rng: &mut impl Rng, mut caustic_path: CausticPathState) -> PathRadiance {
     let mut throughput           = Color::new(1.0, 1.0, 1.0);
     let mut color                = Color::default();
+    let mut mapped_caustics      = Color::default();
     let mut ray                  = *r;
     let mut prev_diffuse_pdf     = None;   // defer MIS until we know which emitter the ray reached
     let mut prev_spec_sun_weight = 1.0f32; // MIS weight for specular-bounce sun disc hit
@@ -813,9 +819,17 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                             if t_h > 1e-6 {
                                 // Hero sub-path: branch-sampled at λh, weight 1;
                                 // sr.attenuation already carries tint(λh).
-                                let mut sum = throughput * sr.attenuation
-                                    * ray_color_with_state(&sr.ray, world, background, lights, bg_scale,
-                                                           photon_map, pm_scale, bundle_k, rng, caustic_path.clone());
+                                let hero_weight = throughput * sr.attenuation;
+                                let hero = ray_color_with_state::<RECORD_CAUSTICS>(
+                                    &sr.ray, world, background, lights, bg_scale,
+                                    photon_map, pm_scale, bundle_k, rng, caustic_path.clone(),
+                                );
+                                let mut sum = hero_weight * hero.beauty;
+                                let mut caustic_sum = if RECORD_CAUSTICS {
+                                    hero_weight * hero.mapped_caustics
+                                } else {
+                                    Color::default()
+                                };
                                 for i in 1..bundle_k {
                                     let lam    = shifted_lambdas(ray.wavelength, i, bundle_k);
                                     let ior_i  = cauchy_ior(lam, cb, cc);
@@ -828,12 +842,21 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                                         let mut sub = Ray::scatter_from(rec.p, dir_i, &ray);
                                         sub.wavelength = lam;
                                         sub.spectral_weighted = true;
-                                        sum += throughput * (t_i / t_h) * spectral_fire_rgb(lam)
-                                            * ray_color_with_state(&sub, world, background, lights, bg_scale,
-                                                                   photon_map, pm_scale, bundle_k, rng, caustic_path.clone());
+                                        let weight = throughput * (t_i / t_h) * spectral_fire_rgb(lam);
+                                        let satellite = ray_color_with_state::<RECORD_CAUSTICS>(
+                                            &sub, world, background, lights, bg_scale,
+                                            photon_map, pm_scale, bundle_k, rng, caustic_path.clone(),
+                                        );
+                                        sum += weight * satellite.beauty;
+                                        if RECORD_CAUSTICS {
+                                            caustic_sum += weight * satellite.mapped_caustics;
+                                        }
                                     }
                                 }
                                 color += sum / bundle_k as f32;
+                                if RECORD_CAUSTICS {
+                                    mapped_caustics += caustic_sum / bundle_k as f32;
+                                }
                                 break;
                             }
                         }
@@ -852,7 +875,11 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
                                 if irr.x > 0.0 || irr.y > 0.0 || irr.z > 0.0 {
                                     // The sampled diffuse weight includes the
                                     // response and inverse lobe probability.
-                                    color += throughput * sr.attenuation * irr;
+                                    let contribution = throughput * sr.attenuation * irr;
+                                    color += contribution;
+                                    if RECORD_CAUSTICS {
+                                        mapped_caustics += contribution;
+                                    }
                                     caustic_path.record_support(source);
                                 }
                             }
@@ -952,7 +979,7 @@ fn ray_color_with_state(r: &Ray, world: &dyn Hittable, background: &Background, 
         }
     }
 
-    color
+    PathRadiance { beauty: color, mapped_caustics }
 }
 
 // ── Auxiliary pass (albedo + normal) for OIDN ────────────────────────────────
@@ -1040,6 +1067,7 @@ pub fn render_tiles(
     frame_time:  Option<(f32, f32)>,
     bundle_k:    u32,
     seed:        u64,
+    caustic_scratch: Option<&mut [Color]>,
 ) {
     let w        = width  as usize;
     let w_denom  = width.max(1) as f32;
@@ -1055,7 +1083,7 @@ pub fn render_tiles(
     // One row per Rayon task: gives ~height tasks (800 for 1200×800), which is
     // enough for good load-balancing across cores.  par_chunks_mut(w) gives
     // each task exclusive ownership of its row — no unsafe pointer arithmetic.
-    scratch.par_chunks_mut(w).enumerate().for_each(|(row, row_buf)| {
+    let render_row = |row: usize, row_buf: &mut [Color], mut caustic_row: Option<&mut [Color]>| {
         // One RNG per row (seeded by row + sample), not per pixel: re-seeding a
         // SmallRng for every pixel of every sample was measurable overhead.
         // Still fully deterministic — each row's stream depends only on (row, sample).
@@ -1069,6 +1097,9 @@ pub fn render_tiles(
 
             if converged.is_some_and(|c| c[i]) {
                 *out = Color::default();
+                if let Some(row) = caustic_row.as_deref_mut() {
+                    row[col] = Color::default();
+                }
                 continue;
             }
 
@@ -1106,9 +1137,27 @@ pub fn render_tiles(
             }
             // Sample a hero wavelength uniformly over the visible spectrum.
             cam_ray.wavelength = rng.gen_range(380.0_f32..700.0);
-            *out = ray_color(&cam_ray, world, background, lights, bg_scale, photon_map, pm_scale, bundle_k, &mut rng);
+            if let Some(row) = caustic_row.as_deref_mut() {
+                let sample = ray_color_with_state::<true>(
+                    &cam_ray, world, background, lights, bg_scale, photon_map, pm_scale,
+                    bundle_k, &mut rng, CausticPathState::default(),
+                );
+                *out = sample.beauty;
+                row[col] = sample.mapped_caustics;
+            } else {
+                *out = ray_color(&cam_ray, world, background, lights, bg_scale, photon_map, pm_scale, bundle_k, &mut rng);
+            }
         }
-    });
+    };
+
+    if let Some(caustics) = caustic_scratch {
+        debug_assert_eq!(caustics.len(), scratch.len());
+        scratch.par_chunks_mut(w).zip(caustics.par_chunks_mut(w)).enumerate()
+            .for_each(|(row, (beauty, caustic))| render_row(row, beauty, Some(caustic)));
+    } else {
+        scratch.par_chunks_mut(w).enumerate()
+            .for_each(|(row, beauty)| render_row(row, beauty, None));
+    }
 }
 
 #[cfg(test)]
@@ -1126,11 +1175,55 @@ mod bundle_tests {
     use crate::camera::Camera;
     use crate::hittable::HittableList;
     use crate::material::{DiffuseLight, SpectralDielectric};
+    use crate::material::Lambertian;
+    use crate::photon::PhotonMap;
+    use crate::plane::InfinitePlane;
     use crate::sphere::Sphere;
     use crate::texture::Texture;
     use crate::vec3::{Color, Point3, Vec3};
     use rand::rngs::SmallRng;
     use rand::SeedableRng;
+
+    #[test]
+    fn caustic_output_tracks_spectral_subpaths_without_changing_beauty() {
+        let normal = Vec3::new(0.0, 1.0, 0.0);
+        let point = Point3::default();
+        let maps = PhotonMaps::new(vec![PhotonMap::single_environment_photon_for_test(
+            point, normal, Color::new(0.5, 0.25, 0.75), 0.5,
+        )]);
+        let mut world = HittableList::new();
+        world.add(InfinitePlane::new(
+            point, normal, 0.0, 0.0,
+            Arc::new(Lambertian { texture: Texture::from(Color::new(0.7, 0.7, 0.7)) }),
+        ));
+        world.add(Sphere::new(
+            Point3::new(0.0, 1.5, 0.0), 0.5,
+            Arc::new(SpectralDielectric { cauchy_b: 1.5, ..SpectralDielectric::default() }),
+        ));
+        let ray = Ray::new(Point3::new(0.0, 3.0, 0.0), -normal);
+        let background = Background::Solid(Color::default());
+        let lights = HittableList::new();
+        let mut saw_caustic = false;
+        for seed in 0..32 {
+            let mut rng = SmallRng::seed_from_u64(seed);
+            let ordinary = ray_color(&ray, &world, &background, &lights, 1.0, Some(&maps), 1.0, 4, &mut rng);
+            let mut rng = SmallRng::seed_from_u64(seed);
+            let recorded = ray_color_with_state::<true>(
+                &ray, &world, &background, &lights, 1.0, Some(&maps), 1.0, 4, &mut rng,
+                CausticPathState::default(),
+            );
+            for (want, beauty, caustic) in [
+                (ordinary.x, recorded.beauty.x, recorded.mapped_caustics.x),
+                (ordinary.y, recorded.beauty.y, recorded.mapped_caustics.y),
+                (ordinary.z, recorded.beauty.z, recorded.mapped_caustics.z),
+            ] {
+                assert_eq!(want.to_bits(), beauty.to_bits());
+                assert!((caustic - beauty).abs() < 1e-6);
+                saw_caustic |= caustic > 0.0;
+            }
+        }
+        assert!(saw_caustic);
+    }
 
     fn render_mean(cauchy_c: f32, bundle_k: u32, samples: u32) -> Color {
         let gem = Sphere::new(
