@@ -28,11 +28,18 @@ use crate::RenderArgs;
 #[cfg(feature = "denoise")]
 use crate::set_denoise;
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub(crate) struct GemSampling {
+    pub gem: u32,
+    pub surroundings: u32,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct RenderConfig {
     pub scene:           Option<String>,
     pub samples:         Option<u32>,
+    pub(crate) gem_sampling: Option<GemSampling>,
     pub width:           Option<u32>,
     pub height:          Option<u32>,
     pub exposure:        Option<f32>,
@@ -88,7 +95,22 @@ impl RenderConfig {
     /// exactly like their CLI flags.
     pub fn apply_to(&self, r: &mut RenderArgs) -> Result<(), String> {
         if let Some(v) = &self.scene           { r.scene = v.clone(); }
-        if let Some(v) = self.samples          { r.samples = Some(v); }
+        if let Some(v) = self.samples {
+            r.samples = Some(v);
+            r.gem_sampling = None;
+        }
+        if let Some(budget) = self.gem_sampling {
+            if budget.surroundings == 0
+                || budget.gem <= budget.surroundings
+                || [budget.gem, budget.surroundings]
+                    .into_iter()
+                    .any(|samples| samples.isqrt().pow(2) != samples)
+            {
+                return Err("gem_sampling needs square sample counts with gem > surroundings > 0"
+                    .to_string());
+            }
+            r.gem_sampling = Some(budget);
+        }
         if let Some(v) = self.width            { r.width = v; }
         if let Some(v) = self.height           { r.height = v; }
         if let Some(v) = self.exposure         { r.exposure = v; }
@@ -223,6 +245,25 @@ mod tests {
         assert!(final_cfg.samples.unwrap_or(0) > 0);
         let (ref_cfg, _) = load_preset("reference").unwrap();
         assert!(ref_cfg.samples.unwrap_or(0) > 0);
+    }
+
+    #[test]
+    fn gem_sampling_uses_complete_grids_and_a_uniform_overlay_clears_it() {
+        let mut args = RenderArgs::default();
+        let cfg: RenderConfig =
+            toml::from_str("[gem_sampling]\ngem = 16\nsurroundings = 4").unwrap();
+        cfg.apply_to(&mut args).unwrap();
+        let budget = args.gem_sampling.unwrap();
+        assert_eq!((budget.gem, budget.surroundings), (16, 4));
+
+        let uniform: RenderConfig = toml::from_str("samples = 9").unwrap();
+        uniform.apply_to(&mut args).unwrap();
+        assert_eq!(args.samples, Some(9));
+        assert!(args.gem_sampling.is_none());
+
+        let incomplete: RenderConfig =
+            toml::from_str("[gem_sampling]\ngem = 16\nsurroundings = 5").unwrap();
+        assert!(incomplete.apply_to(&mut args).is_err());
     }
 
     #[test]

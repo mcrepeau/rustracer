@@ -1,8 +1,12 @@
-# Gem stills with more spectral samples through dispersive facets.
-# 169 spp (13x13 strata) matched the general final's render time on
-# the 1080x1080 round brilliant studio shot.
+# Denoised pinhole stills spend more camera samples on visible dispersive facets.
+# The uniform count applies with adaptive sampling, motion blur, depth of field,
+# raw output, or a scene without visible dispersive geometry.
 samples = 169
 spectral_bundles = 4
-denoise = 0.9
+denoise = 0.95
 firefly_clamp = 0
 tonemapper = "aces"
+
+[gem_sampling]
+gem = 289
+surroundings = 81

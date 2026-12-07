@@ -36,10 +36,10 @@ use rayon::prelude::*;
 use vec3::Color;
 use camera::{Camera, CameraState};
 use vec3::Vec3;
-#[cfg(not(feature = "denoise"))]
-use renderer::{Background, render_tiles};
+use render_config::GemSampling;
+use renderer::{Background, PixelSampling, gem_sampling_mask, render_tiles};
 #[cfg(feature = "denoise")]
-use renderer::{Background, render_tiles, render_aux_pass};
+use renderer::render_aux_pass;
 use scene::SceneData;
 use photon::{PhotonMaps, PhotonSourceId};
 use output::{to_rgb_u32, save_png, save_pfm, apply_optics, ToneMapper};
@@ -81,7 +81,7 @@ fn bench_scene(scene: &SceneData, scratch: &mut Vec<Color>, samples: u32) -> Dur
     let strata = compute_strata(samples);
     let t0 = Instant::now();
     for s in 0..samples {
-        render_tiles(scratch, None, s, strata, WIDTH, HEIGHT, &camera, world, &scene.background, &scene.lights, 1.0, scene.photon_map.as_deref(), None, 1, 0, None);
+        render_tiles(scratch, None, s, PixelSampling::Fixed(strata), WIDTH, HEIGHT, &camera, world, &scene.background, &scene.lights, 1.0, scene.photon_map.as_deref(), None, 1, 0, None);
     }
     t0.elapsed()
 }
@@ -148,6 +148,7 @@ pub(crate) struct RenderArgs {
     pub(crate) vignette:   f32,
     pub(crate) distortion: f32,
     pub(crate) samples:    Option<u32>,
+    pub(crate) gem_sampling: Option<GemSampling>,
     pub(crate) width:      u32,
     pub(crate) height:     u32,
     pub(crate) exposure:   f32,
@@ -195,6 +196,7 @@ impl Default for RenderArgs {
             vignette:        0.0,
             distortion:      0.0,
             samples:         None,
+            gem_sampling:    None,
             width:           WIDTH,
             height:          HEIGHT,
             exposure:        1.0,
@@ -339,7 +341,10 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--config"    => { val!(); } // applied by the pre-scan above
             "--preset"    => { val!(); } // applied by the pre-scan above (presets/NAME.toml)
             "--scene"      => r.scene    = val!(),
-            "--samples"    => r.samples  = Some(val!().parse::<u32>().map_err(|e| format!("--samples: {e}"))?),
+            "--samples"    => {
+                r.samples = Some(val!().parse::<u32>().map_err(|e| format!("--samples: {e}"))?);
+                r.gem_sampling = None;
+            }
             "--width"      => r.width    = val!().parse::<u32>().map_err(|e| format!("--width: {e}"))?,
             "--height"     => r.height   = val!().parse::<u32>().map_err(|e| format!("--height: {e}"))?,
             "--exposure"   => r.exposure = val!().parse::<f32>().map_err(|e| format!("--exposure: {e}"))?,
@@ -557,8 +562,8 @@ fn run_render(args: RenderArgs) {
     if let Some(a) = args.aperture   { scene.cam_init.aperture = a; }
     if let Some(f) = args.focus_dist { scene.cam_init.focus_dist = f; }
 
-    let samples_max = args.samples.unwrap_or(scene.max_samples);
-    let strata      = compute_strata(samples_max);
+    let uniform_samples = args.samples.unwrap_or(scene.max_samples);
+    let strata      = compute_strata(uniform_samples);
     let n_px        = (args.width * args.height) as usize;
     let aspect      = args.width as f32 / args.height as f32;
     let slug        = scene.name.to_lowercase().replace(' ', "_");
@@ -578,6 +583,13 @@ fn run_render(args: RenderArgs) {
     let scene_frames = animation.as_ref().map_or(1u32, |a| a.total_frames().max(1));
     let total_frames = args.frames.map_or(scene_frames, |n| n.min(scene_frames).max(1));
     let is_anim = args.animate && animation.is_some();
+    #[cfg(feature = "denoise")]
+    let gem_sampling = args.gem_sampling.filter(|_| {
+        !args.adaptive && !is_anim && scene.cam_init.aperture == 0.0
+            && args.denoise.is_some_and(|blend| blend > 0.0)
+    });
+    #[cfg(not(feature = "denoise"))]
+    let gem_sampling: Option<GemSampling> = None;
     if args.linear_pfm.is_some() && is_anim {
         eprintln!("Error: --linear-pfm currently supports still renders only");
         std::process::exit(1);
@@ -596,8 +608,8 @@ fn run_render(args: RenderArgs) {
     }
     if args.adaptive {
         println!("Samples:    adaptive  (target: {:.1}% convergence)", args.convergence_pct);
-    } else {
-        println!("Samples:    {samples_max}  (strata {strata}×{strata})");
+    } else if gem_sampling.is_none() {
+        println!("Samples:    {uniform_samples}  (strata {strata}×{strata})");
     }
     println!("Tonemapper: {tm_name}  exposure {:.2}", args.exposure);
     if args.aperture.is_some() || args.focus_dist.is_some() {
@@ -664,12 +676,33 @@ fn run_render(args: RenderArgs) {
             println!("[Frame {:>4} / {}]", frame_idx + 1, total_frames);
         }
 
+        let t0 = Instant::now();
+        let gem_budget = gem_sampling.and_then(|budget| {
+            let mask = gem_sampling_mask(args.width, args.height, &camera, scene.world.as_ref());
+            mask.iter().any(|&gem| gem).then_some((budget, mask))
+        });
+        let (samples_max, sampling) = if let Some((budget, mask)) = &gem_budget {
+            println!("Samples:    {} gem / {} surroundings", budget.gem, budget.surroundings);
+            (budget.gem, PixelSampling::Gem {
+                gem_strata: budget.gem.isqrt(),
+                surroundings_strata: budget.surroundings.isqrt(),
+                gem_mask: mask,
+            })
+        } else if adaptive {
+            (uniform_samples, PixelSampling::Progressive)
+        } else {
+            if gem_sampling.is_some() {
+                println!("Samples:    {uniform_samples}  (strata {strata}×{strata})");
+            }
+            (uniform_samples, PixelSampling::Fixed(strata))
+        };
+
         // ── Reset per-frame state ─────────────────────────────────────────────
         accumulator.iter_mut().for_each(|c| *c = Color::default());
         scratch.iter_mut().for_each(|c| *c = Color::default());
         let mut pixel_samples = vec![0u32; n_px];
         let mut var_m2        = vec![Color::default(); n_px];
-        let mut adap_conv     = vec![false; n_px];
+        let mut done          = vec![false; n_px];
         let mut n_converged   = 0usize;
         // ── Render loop ───────────────────────────────────────────────────────
         // Animation: each frame motion-blurs over its own slice of the timeline
@@ -678,7 +711,6 @@ fn run_render(args: RenderArgs) {
             let t0 = frame_idx as f32 / a.fps;
             (t0, t0 + 1.0 / a.fps)
         });
-        let t0 = Instant::now();
         let mut s = 0u32;
         loop {
             // Hard SPP cap in both modes. In adaptive mode this is --samples (or
@@ -686,9 +718,16 @@ fn run_render(args: RenderArgs) {
             // so a few never-converging pixels cannot hang the render forever.
             if s >= samples_max { break; }
 
+            if let Some((budget, mask)) = &gem_budget {
+                if s == budget.surroundings {
+                    for (done, &gem) in done.iter_mut().zip(mask) {
+                        *done = !gem;
+                    }
+                }
+            }
             render_tiles(&mut scratch,
-                         if adaptive { Some(adap_conv.as_slice()) } else { None },
-                         s, strata, args.width, args.height, &camera,
+                         if adaptive || gem_budget.is_some() { Some(done.as_slice()) } else { None },
+                         s, sampling, args.width, args.height, &camera,
                          scene.world.as_ref(), &scene.background,
                          &scene.lights, 1.0,
                          scene.photon_map.as_deref(),
@@ -696,12 +735,12 @@ fn run_render(args: RenderArgs) {
                          caustic_buffers.as_mut().map(|(_, scratch)| scratch.as_mut_slice()));
 
             accumulate_sample(&mut accumulator, &scratch,
-                              &mut pixel_samples, &mut var_m2, &adap_conv, &args.firefly,
+                              &mut pixel_samples, &mut var_m2, &done, &args.firefly,
                               caustic_buffers.as_mut().map(|(acc, scratch)| (acc.as_mut_slice(), scratch.as_slice())));
             s += 1;
 
             if adaptive && s >= min_samples {
-                n_converged = mark_converged(&mut adap_conv, &pixel_samples, &var_m2, &accumulator, min_samples);
+                n_converged = mark_converged(&mut done, &pixel_samples, &var_m2, &accumulator, min_samples);
             }
 
             let target_reached = s >= min_samples && n_converged as f32 >= n_px as f32 * convergence_pct / 100.0;
@@ -838,14 +877,14 @@ fn run_render(args: RenderArgs) {
 // (luminance() now unused here: the firefly clamp keys on max channel — see accumulate_sample)
 
 /// Accumulates one rendered sample into the accumulator with firefly clamping.
-/// Per-pixel sample counts are always tracked; `adap_conv` is all-false when
-/// adaptive sampling is off, so converged-pixel skipping is a no-op there.
+/// Per-pixel sample counts are always tracked. `done` marks pixels that either
+/// converged adaptively or have finished their fixed sample budget.
 fn accumulate_sample(
     accumulator:   &mut [Color],
     scratch:       &[Color],
     pixel_samples: &mut [u32],
     var_m2:        &mut [Color],
-    adap_conv:     &[bool],
+    done:          &[bool],
     ff:            &FireflyConfig,
     caustics:      Option<(&mut [Color], &[Color])>,
 ) {
@@ -862,10 +901,10 @@ fn accumulate_sample(
         .zip(scratch.par_iter())
         .zip(pixel_samples.par_iter_mut())
         .zip(var_m2.par_iter_mut())
-        .zip(adap_conv.par_iter())
+        .zip(done.par_iter())
         .zip(caustic_samples)
-        .for_each(|(((((a, &sc), n), m2), &conv), caustic)| {
-            if conv { return; }
+        .for_each(|(((((a, &sc), n), m2), &done), caustic)| {
+            if done { return; }
             // Drop non-finite samples entirely (no accumulate, no count): an inf/NaN
             // sample would otherwise poison the running mean and, via the firefly
             // clamp (inf * 0 = NaN), the accumulator forever. Because `n` counts only
@@ -1439,7 +1478,8 @@ fn main() {
                     let bg_scale = 1.0;
                     let conv_mask = if adaptive_on { Some(adap_conv.as_slice()) } else { None };
                     let pm = if photon_map_on { scene.photon_map.as_deref() } else { None };
-                    render_tiles(&mut scratch, conv_mask, samples, strata, win_w, win_h, &camera,
+                    let sampling = if adaptive_on { PixelSampling::Progressive } else { PixelSampling::Fixed(strata) };
+                    render_tiles(&mut scratch, conv_mask, samples, sampling, win_w, win_h, &camera,
                                  scene.world.as_ref(), &scene.background, &scene.lights, bg_scale,
                                  pm, None, spectral_bundles, 0, None);
 

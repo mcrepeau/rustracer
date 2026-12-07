@@ -1102,17 +1102,60 @@ fn adaptive_pixel_jitter((x, y): (u32, u32), pixel: usize, seed: u64) -> (f32, f
     (unit(x ^ shift as u32), unit(y ^ (shift >> 32) as u32))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PixelSampling<'a> {
+    Fixed(u32),
+    Progressive,
+    Gem {
+        gem_strata: u32,
+        surroundings_strata: u32,
+        gem_mask: &'a [bool],
+    },
+}
+
+/// Find pixels that directly see dispersive geometry in a pinhole still.
+pub(crate) fn gem_sampling_mask(
+    width: u32,
+    height: u32,
+    camera: &Camera,
+    world: &dyn Hittable,
+) -> Vec<bool> {
+    let w = width as usize;
+    let h = height as usize;
+    let mask: Vec<bool> = (0..w * h).into_par_iter().map(|i| {
+        let row = i / w;
+        let col = i % w;
+        let mut rng = SmallRng::seed_from_u64(i as u64);
+        let ray = camera.get_ray(
+            (col as f32 + 0.5) / width as f32,
+            (height as f32 - row as f32 - 0.5) / height as f32,
+            &mut rng,
+        );
+        world.hit(&ray, 0.001, f32::INFINITY)
+            .is_some_and(|hit| hit.mat.dispersive_cauchy().is_some())
+    }).collect();
+
+    // Also give pixels along the silhouette the larger budget for antialiasing.
+    (0..mask.len()).into_par_iter().map(|i| {
+        let row = i / w;
+        let col = i % w;
+        let left = col.saturating_sub(2);
+        let right = (col + 2).min(w - 1);
+        (row.saturating_sub(2)..=(row + 2).min(h - 1))
+            .any(|y| mask[y * w + left..=y * w + right].iter().any(|&hit| hit))
+    }).collect()
+}
+
 /// Render one sample pass into `scratch` in parallel.
-/// `strata` controls the fixed-SPP stratified grid.
-/// With a `converged` mask, use progressive subpixel samples and skip converged pixels.
+/// `done` marks pixels that already reached their sample budget or converged.
 /// `frame_time`: animation time window [t0, t1) for this frame's motion blur;
 /// `None` keeps the previous behaviour (uniform time over [0, 1)).
 #[allow(clippy::too_many_arguments)]
 pub fn render_tiles(
     scratch:     &mut [Color],
-    converged:   Option<&[bool]>,
+    done:        Option<&[bool]>,
     sample_idx:  u32,
-    strata:      u32,
+    sampling:    PixelSampling<'_>,
     width:       u32,
     height:      u32,
     camera:      &Camera,
@@ -1129,9 +1172,8 @@ pub fn render_tiles(
     let w        = width  as usize;
     let w_denom  = width.max(1) as f32;
     let h_denom  = height.max(1) as f32;
-    let strata2  = strata * strata;
-    let strata_f = strata as f32;
-    let adaptive_sample = converged.map(|_| sobol_pixel_sample(sample_idx));
+    let progressive_sample = matches!(sampling, PixelSampling::Progressive)
+        .then(|| sobol_pixel_sample(sample_idx));
 
     match background {
         Background::Physical { sun_dir, .. } => set_pearl_sun_dir(*sun_dir),
@@ -1153,7 +1195,7 @@ pub fn render_tiles(
         for (col, out) in row_buf.iter_mut().enumerate() {
             let i = row * w + col;
 
-            if converged.is_some_and(|c| c[i]) {
+            if done.is_some_and(|done| done[i]) {
                 *out = Color::default();
                 if let Some(row) = caustic_row.as_deref_mut() {
                     row[col] = Color::default();
@@ -1163,20 +1205,30 @@ pub fn render_tiles(
 
             let ray_y = height - 1 - row as u32;
 
-            let (u_jitter, v_jitter) = if let Some(sample) = adaptive_sample {
+            let (u_jitter, v_jitter) = if let Some(sample) = progressive_sample {
                 adaptive_pixel_jitter(sample, i, seed)
-            } else if strata2 > 0 {
-                // Offset the fixed grid order to vary it across neighbouring pixels.
-                let offset = (i as u32).wrapping_mul(0x9E3779B9) % strata2;
-                let s  = (sample_idx + offset) % strata2;
-                let sx = s % strata;
-                let sy = s / strata;
-                (
-                    (sx as f32 + rng.gen::<f32>()) / strata_f,
-                    (sy as f32 + rng.gen::<f32>()) / strata_f,
-                )
             } else {
-                (rng.gen::<f32>(), rng.gen::<f32>())
+                let strata = match sampling {
+                    PixelSampling::Fixed(strata) => strata,
+                    PixelSampling::Gem { gem_strata, surroundings_strata, gem_mask } => {
+                        if gem_mask[i] { gem_strata } else { surroundings_strata }
+                    }
+                    PixelSampling::Progressive => unreachable!(),
+                };
+                let strata2 = strata * strata;
+                if strata2 == 0 {
+                    (rng.gen::<f32>(), rng.gen::<f32>())
+                } else {
+                    // Offset the fixed grid order to vary it across neighbouring pixels.
+                    let offset = (i as u32).wrapping_mul(0x9E3779B9) % strata2;
+                    let s  = (sample_idx + offset) % strata2;
+                    let sx = s % strata;
+                    let sy = s / strata;
+                    (
+                        (sx as f32 + rng.gen::<f32>()) / strata as f32,
+                        (sy as f32 + rng.gen::<f32>()) / strata as f32,
+                    )
+                }
             };
 
             // Jitter spans each pixel's [index, index + 1) interval. Divide
@@ -1265,7 +1317,7 @@ mod adaptive_sampling_tests {
         for i in 0..128 {
             // The old 64×64 row-major grid sampled only the dark half here.
             render_tiles(
-                &mut scratch, Some(&converged), i, 64, 1, 1, &camera, &world,
+                &mut scratch, Some(&converged), i, PixelSampling::Progressive, 1, 1, &camera, &world,
                 &background, &lights, 1.0, None, None, 1, 7, None,
             );
             accumulate_sample(&mut acc, &scratch, &mut count, &mut variance, &converged, &firefly, None);

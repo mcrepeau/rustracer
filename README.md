@@ -71,8 +71,12 @@ rustracer --render --scene scenes/702531654.toml --preset final --output out.png
 |---|---|---|
 | `preview` | `presets/preview.toml` | 32 spp, photon map off, OIDN blend 0.8 — fast composition/material iteration (~3 s on the 1080² gem render) |
 | `final` | `presets/final.toml` | 256 spp × 2 spectral bundles, OIDN blend 0.9, camera firefly clamp off, ACES — clean shipping stills (~64 s on the same render) |
-| `gem-final` | `presets/gem-final.toml` | 169 spp × 4 spectral bundles, OIDN blend 0.9, camera firefly clamp off, ACES. Prioritizes dispersive facet detail in gem stills. |
+| `gem-final` | `presets/gem-final.toml` | 289 spp on the visible gem and its silhouette, 81 spp around it, 4 spectral bundles, 95% OIDN, camera firefly clamp off, ACES. |
 | `reference` | `presets/reference.toml` | 2048 spp × 1 bundle, no denoising, camera and photon power clamps off — noisy, high-variance caustic reference (~342 s on the same render) |
+
+For denoised pinhole stills, `gem-final` assigns its two sample budgets using a camera
+visibility pass. Other render modes use the preset's regular 169-spp budget.
+An explicit `--samples` sets the uniform count or the adaptive cap for the whole frame.
 
 Add your own by dropping a file in `presets/` (or anywhere, via `--config PATH`).
 

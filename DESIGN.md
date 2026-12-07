@@ -80,8 +80,24 @@ and denoised error by 5% against the linear mean of two independent
 colored facets, while it was 6% higher on the floor. At 1080×1080, one run
 with four bundles took 57.8 s at 196 spp and 49.4 s at 169 spp. The
 256-spp, two-bundle comparison took 50.0 s. These times include map
-construction and exclude denoising. The `gem-final` preset uses the
-169-spp, four-bundle settings and keeps the 90% denoise blend.
+construction and exclude denoising. `gem-final` retains four spectral bundles
+and a 169-spp fallback budget.
+
+For denoised pinhole stills, `gem-final` assigns 289 spp to pixels whose
+center rays first hit a dispersive surface and pads the mask by two pixels
+for antialiasing at the silhouette. The rest of the frame gets 81 spp.
+Both regions sample complete stratified pixel grids. The geometry-based
+allocation is set before camera sampling. Explicit `--samples`, adaptive
+sampling, animation, depth of field, raw output, and frames with no visible
+dispersive geometry use the regular camera sampling path.
+
+On the round brilliant studio scene, the new allocation and 95% OIDN
+reduced denoised gem-interior RGB variation across two camera seeds from
+4.75 to 3.81 display levels at 1080×1080. Full render time including OIDN
+rose from 43.6 to 47.0 s in the same optimized development build. In
+three paired 512×512 trials, smooth-facet variation fell from 3.07 to
+2.20 levels and both facet-edge contrast and colored-flash strength
+were slightly closer to the 1024-spp comparisons.
 
 ## Photon-map caustics (`src/photon.rs`)
 
