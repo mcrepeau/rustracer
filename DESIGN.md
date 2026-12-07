@@ -96,9 +96,9 @@ construction and exclude denoising. The `gem-final` preset uses the
   direction proposal and carry `L(direction) / pdf(direction)` power. All
   configured quad area lights also emit cosine-weighted photons, including
   when an environment or physical-sun source is active. The photon budget in
-  `[caustics].num_photons` is shared evenly across active sources, with each
-  map normalized by its own allocation. Environment sampling's proposal has
-  support for radiance reconstructed by the bilinear lookup, including energy
+  `[caustics].num_photons` is shared evenly across active sources by default,
+  with each map normalized by its own allocation. Environment sampling's
+  proposal supports radiance reconstructed by the bilinear lookup, including energy
   blended across dark texels. Temperature-specified area lights use their
   average RGB emission for photon power; the photon pass does not yet sample
   their full blackbody spectrum per photon.
@@ -125,9 +125,9 @@ construction and exclude denoising. The `gem-final` preset uses the
   path-space partition: a missing deposit can disable a path-tracing fallback,
   and support near the gather boundary can change discontinuously. Treat the
   combined result as a practical biased estimator, not a proof of unbiasedness.
-- **Controls.** Scene `[caustics]` exposes `enabled`, `num_photons`, and
-  `gather_radius`. More photons reduce sampling noise and can support a smaller
-  radius, at greater build time and memory cost. A smaller radius preserves
+- **Controls.** Scene `[caustics]` exposes `enabled`, `num_photons`,
+  `gather_radius`, and `weights`. More photons reduce sampling noise and can
+  support a smaller radius, at greater build time and memory cost. A smaller radius preserves
   sharper spatial detail but is noisier/sparser at fixed photon count; a larger
   radius smooths noise while blurring the caustic and increasing bandwidth
   bias. Tune the pair together for the scene's world scale and target detail.
@@ -184,9 +184,11 @@ construction and exclude denoising. The `gem-final` preset uses the
   the mean caustic luminance just below the gem by about 0.5% for this seed.
   The broad caustic pattern persists across seeds. The isolated spot behaves
   like a rare, high-power deposit spread by the gather kernel.
-- **Photon allocation by source.** The default split is even. With
-  `--caustic-weights`, each active source receives at least one photon and
-  the total is preserved. In the same round brilliant scene
+- **Photon allocation by source.** Author scene-specific weights in
+  `[caustics].weights`. The `--caustic-weights` flag replaces those weights for
+  a single run, with `equal` selecting the default split. Weighted allocation
+  preserves the total and assigns at least one photon to each active source.
+  In the same round brilliant scene
   at 512×512 and 64 spp with photon power clamping, a three-seed pilot found
   that the environment dominated the absolute variation in the floor pass.
   On three fresh seeds, allocating about 4M of 8M photons to the environment

@@ -80,6 +80,8 @@ pub struct SceneData {
     pub caustic_gather_radius: f32,
     /// Total photon budget shared across active caustic emitters.
     pub caustic_num_photons: u32,
+    /// Weights authored in the scene for its photon emitters.
+    pub caustic_weights: Vec<(PhotonSourceId, u32)>,
     /// Caustic photon map, rebuilt after every sun-direction change when enabled.
     pub photon_map:      Option<Arc<PhotonMaps>>,
     /// Camera animation; `None` for static scenes.
@@ -96,6 +98,27 @@ pub struct CausticQuad {
 }
 
 impl SceneData {
+    fn caustic_sources(&self, include_sun: bool) -> Vec<PhotonSourceId> {
+        include_sun.then_some(PhotonSourceId::Sun).into_iter()
+            .chain(self.background.env().map(|_| PhotonSourceId::Environment))
+            .chain(self.caustic_quads.iter().map(|quad| PhotonSourceId::AreaLight(quad.source_index)))
+            .collect()
+    }
+
+    pub(crate) fn validate_caustic_weights(&self) -> Result<(), String> {
+        if self.caustic_weights.is_empty() {
+            return Ok(());
+        }
+        // The authored sun can become active when its elevation changes.
+        let sources = self.caustic_sources(matches!(&self.background, Background::Physical { .. }));
+        let budget = if self.enable_caustics && self.caustic_num_photons > 0 {
+            self.caustic_num_photons
+        } else {
+            sources.len() as u32
+        };
+        allocate_photons(budget, &sources, &self.caustic_weights).map(|_| ())
+    }
+
     /// Rebuild only the photon map, reusing the current world BVH.
     /// Call this after sun-direction changes.
     pub fn rebuild_caustics(&mut self) {
@@ -105,17 +128,17 @@ impl SceneData {
     /// Rebuild with optional photon-power clipping. Disable clipping for a
     /// high-variance reference estimate of caustic energy.
     pub fn rebuild_caustics_with_power_clamp(&mut self, clamp_power: bool) {
-        self.rebuild_caustics_with_power_clamp_and_seed(clamp_power, 0, &[])
-            .expect("default photon allocation is valid");
+        self.rebuild_caustics_with_power_clamp_and_seed(clamp_power, 0, None)
+            .expect("scene photon allocation was validated at load");
     }
 
     /// Rebuild maps with an explicit random seed for convergence studies.
     pub fn rebuild_caustics_with_power_clamp_and_seed(
-        &mut self, clamp_power: bool, seed: u64, weights: &[(PhotonSourceId, u32)],
+        &mut self, clamp_power: bool, seed: u64, override_weights: Option<&[(PhotonSourceId, u32)]>,
     ) -> Result<Vec<(PhotonSourceId, u32)>, String> {
         if !self.enable_caustics {
             self.photon_map = None;
-            return if weights.is_empty() { Ok(Vec::new()) }
+            return if override_weights.is_none() { Ok(Vec::new()) }
                    else { Err("photon weights require caustics to be enabled in the scene".into()) };
         }
         let r   = self.caustic_gather_radius;
@@ -129,10 +152,17 @@ impl SceneData {
             _ => None,
         };
         let env = self.background.env();
-        let sources: Vec<_> = sun.iter().map(|_| PhotonSourceId::Sun)
-            .chain(env.iter().map(|_| PhotonSourceId::Environment))
-            .chain(self.caustic_quads.iter().map(|quad| PhotonSourceId::AreaLight(quad.source_index)))
-            .collect();
+        let sources = self.caustic_sources(sun.is_some());
+        let authored_weights;
+        let weights = match override_weights {
+            Some(weights) => weights,
+            None if n == 0 => &[],
+            None => {
+                authored_weights = self.caustic_weights.iter().copied()
+                    .filter(|(source, _)| sources.contains(source)).collect::<Vec<_>>();
+                &authored_weights
+            }
+        };
         let counts = allocate_photons(n, &sources, weights)?;
         if counts.is_empty() {
             self.photon_map = None;

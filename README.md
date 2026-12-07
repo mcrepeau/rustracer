@@ -152,13 +152,20 @@ compare each selected-source render with an otherwise identical `--no-photon-map
 render to see the selected map's net effect. All variants should use the same
 seed and settings.
 
-Use `--caustic-weights env=4` to allocate about four times as many photons to the
-environment as to each other active source at the same total budget. Weights
-are positive integers and unspecified sources get weight 1. Use source
-names like `env`, `sun`, and `area:N`, for example
-`--caustic-weights env=4,area:0=2`. The renderer prints the resulting counts
-and normalizes each map by its own emitted count. Compare a few photon seeds
-when tuning a scene with an uneven mix of light sources.
+Set source weights in the scene so every preset with photon mapping enabled
+uses the same allocation. This example assigns the environment about four
+times as many photons as each other active source at the same total budget.
+
+```toml
+[caustics]
+weights = { env = 4 }
+```
+
+Use positive integer weights for `env`, `sun`, or `"area:N"` (zero-based
+`[[lights]]` index). Unspecified sources have weight 1. For a comparison,
+`--caustic-weights env=4,area:0=2` replaces all scene weights for that run,
+and `--caustic-weights equal` restores an even split. Headless renders print
+the resulting counts. Each map is normalized by its own emitted count.
 
 For linear convergence checks, `--linear-pfm path.pfm` also saves normalized
 linear RGB radiance before optics, denoising, and tone mapping. `--caustic-photons`

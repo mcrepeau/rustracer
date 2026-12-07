@@ -170,6 +170,7 @@ color  = [6.0, 6.0, 6.0]
 # enabled       = true
 # gather_radius = 0.15        # world units; larger = smoother, smaller = sharper
 # num_photons   = 500_000     # small objects need more (5_000_000 for a small diamond)
+# weights       = { "area:0" = 2 }  # optional; env, sun, or zero-based area:N; other sources get 1
 
 # ── [animation] ── video output: one PNG per frame + printed ffmpeg command ───
 # [animation]

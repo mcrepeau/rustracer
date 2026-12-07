@@ -463,10 +463,13 @@ pub struct CausticsConfig {
     pub enabled:       bool,
     #[serde(default = "default_gather_radius")]
     pub gather_radius: f32,
-    /// Total photon budget shared evenly across active emitters. Increase for
+    /// Total photon budget shared across active emitters. Increase for
     /// small or far-away objects where most photons miss the target.
     #[serde(default = "default_num_photons")]
     pub num_photons:   u32,
+    /// Relative emitter weights. Unlisted emitters receive weight one.
+    #[serde(default)]
+    pub weights: std::collections::BTreeMap<String, u32>,
 }
 
 fn default_checker_scale() -> f32  { 1.0   }

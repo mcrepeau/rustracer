@@ -60,7 +60,69 @@ mod tests {
     use super::*;
     use super::build::{build_material, load_img};
     use super::gem_builder::{build_gem, gem_absorption, gem_preset};
+    use crate::photon::PhotonSourceId;
     use crate::ray::Ray;
+
+    const WEIGHTED_CAUSTICS_SCENE: &str = r#"
+[camera]
+look_from = [0, 2, -5]
+look_at = [0, 0, 0]
+
+[background]
+type = "physical"
+sun_elevation = -10
+
+[[lights]]
+corner = [-1, 2, -1]
+u = [1, 0, 0]
+v = [0, 0, 1]
+color = [1, 1, 1]
+
+[[lights]]
+corner = [0, 2, -1]
+u = [1, 0, 0]
+v = [0, 0, 1]
+color = [1, 1, 1]
+
+[caustics]
+num_photons = 60
+weights = { sun = 5, "area:0" = 4 }
+"#;
+
+    #[test]
+    fn scene_caustic_weights_follow_active_sources_and_can_be_overridden() {
+        let file = toml::from_str(WEIGHTED_CAUSTICS_SCENE).unwrap();
+        let mut scene = build(file, std::path::Path::new(".")).unwrap();
+        let area0 = PhotonSourceId::AreaLight(0);
+        let area1 = PhotonSourceId::AreaLight(1);
+        let sun = PhotonSourceId::Sun;
+
+        let counts = scene.rebuild_caustics_with_power_clamp_and_seed(true, 0, None).unwrap();
+        assert_eq!(counts, [(area0, 47), (area1, 13)]);
+        let counts = scene.rebuild_caustics_with_power_clamp_and_seed(true, 0, Some(&[])).unwrap();
+        assert_eq!(counts, [(area0, 30), (area1, 30)]);
+        let counts = scene.rebuild_caustics_with_power_clamp_and_seed(true, 0, Some(&[(area1, 4)])).unwrap();
+        assert_eq!(counts, [(area0, 13), (area1, 47)]);
+
+        if let crate::renderer::Background::Physical { sun_dir, .. } = &mut scene.background {
+            *sun_dir = Vec3::new(0.0, 1.0, 0.0);
+        }
+        let counts = scene.rebuild_caustics_with_power_clamp_and_seed(true, 0, None).unwrap();
+        assert_eq!(counts, [(sun, 29), (area0, 24), (area1, 7)]);
+    }
+
+    #[test]
+    fn scene_caustic_weights_reject_missing_emitters_and_zero_weights() {
+        for (entry, expected_error) in [
+            ("\"area:99\" = 5", "inactive source 'area:99'"),
+            ("sun = 0", "weight for 'sun' must be positive"),
+        ] {
+            let text = WEIGHTED_CAUSTICS_SCENE.replace("sun = 5", entry);
+            let file = toml::from_str(&text).unwrap();
+            let error = build(file, std::path::Path::new(".")).err().expect("invalid source weights");
+            assert!(error.contains(expected_error), "{error}");
+        }
+    }
 
     #[test]
     fn gem_rest_on_touches_floor_plane() {

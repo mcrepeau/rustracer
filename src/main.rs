@@ -161,7 +161,7 @@ pub(crate) struct RenderArgs {
     pub(crate) no_photon_map:    bool,
     pub(crate) caustic_source:   Option<PhotonSourceId>,
     pub(crate) caustic_num_photons: Option<u32>,
-    pub(crate) caustic_weights: Vec<(PhotonSourceId, u32)>,
+    pub(crate) caustic_weights: Option<Vec<(PhotonSourceId, u32)>>,
     pub(crate) caustic_gather_radius: Option<f32>,
     pub(crate) photon_seed:      u64,
     pub(crate) caustic_probe_grid: Option<CausticProbeGrid>,
@@ -208,7 +208,7 @@ impl Default for RenderArgs {
             no_photon_map:   false,
             caustic_source:  None,
             caustic_num_photons: None,
-            caustic_weights: Vec::new(),
+            caustic_weights: None,
             caustic_gather_radius: None,
             photon_seed:     0,
             caustic_probe_grid: None,
@@ -262,43 +262,47 @@ fn print_help() {
     println!("  --scene <path.toml>  Scene file to render (default: scenes/scene.toml, or renderer.toml `scene`)");
     println!("  --config <path.toml> Settings file (default: ./renderer.toml when present)");
     println!("  --preset <name>      Named settings file presets/<name>.toml: preview, final, gem-final, reference");
-    println!("  --samples <n>        Samples per pixel (default: scene maximum; with --adaptive, the hard SPP cap)");
+    println!("  --output <path>      Output PNG path (default: auto-generated)");
     println!("  --width  <n>         Output width  in pixels (default: {WIDTH})");
     println!("  --height <n>         Output height in pixels (default: {HEIGHT})");
-    println!("  --exposure <f>       Exposure multiplier     (default: 1.0)");
-    println!("  --output <path>      Output PNG path (default: auto-generated)");
-    println!("  --linear-pfm <path>  Also save raw linear RGB radiance as a PFM diagnostic");
-    println!("  --caustic-pfm <path>  Also save the mapped caustic contribution as a linear RGB PFM");
-    println!("  --tonemapper <name>  agx or aces             (default: agx)");
-    println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
+    println!();
+    println!("Settings precedence: built-in defaults < renderer.toml (or --config PATH) < --preset NAME < CLI flags.");
+    println!("Example: rustracer --render --scene scenes/702531654.toml --preset final --output out.png");
+    println!();
+    println!("CAMERA AND ANIMATION:");
+    println!("  --spin <deg>         Override every [[gems]] spin for a still image");
     println!("  --animate            Render the scene animation (stills are the default)");
     println!("  --frames <n>         With --animate, cap the animation to its first N frames");
-    println!("  --spin <deg>         Override every [[gems]] spin; render one crisp still per angle");
+    println!("  --aperture <f> / --focus-dist <f>  Set aperture and focus distance");
+    println!("  --vignette <f> / --distortion <k>  Set vignette strength and lens distortion");
+    println!();
+    println!("IMAGE QUALITY:");
+    println!("  --samples <n>        Samples per pixel (default: scene maximum; with --adaptive, the hard SPP cap)");
+    println!("  --exposure <f>       Exposure multiplier     (default: 1.0)");
+    println!("  --tonemapper <name>  agx or aces             (default: agx)");
+    println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
+    println!("  --convergence <pct> / --min-samples <n>  Set adaptive sampling target and minimum SPP");
     #[cfg(feature = "denoise")]
     println!("  --denoise [strength] Run OIDN after render; optional strength in [0.0, 1.0] (default: 1.0)");
+    println!("  --spectral-bundles <k>  Wavelengths per dispersive path (1-8, default: 1)");
+    println!("  --firefly <f>           Firefly clamp (default: 8.0; 0 = off)");
     println!();
-    println!("SETTINGS PRECEDENCE:  built-in defaults  <  renderer.toml (or --config PATH)  <  --preset NAME");
-    println!("                      <  explicit flags on the command line.");
-    println!("So put your usual look in renderer.toml once, then render a series with just:");
-    println!("  rustracer --render --scene scenes/702531654.toml --preset final --output out.png");
-    println!("Example renderer.toml:  samples = 64, denoise = 1.0, exposure = 1.15,");
-    println!("                        firefly_clamp = 8.0, vignette = 0.25  (all keys optional)");
+    println!("CAUSTICS:");
+    println!("  Set num_photons, gather_radius and source weights in the scene's [caustics] table.");
+    println!("  --no-photon-map       Disable the caustic photon map");
+    println!("  --no-photon-clamp     Disable photon power clamping");
+    println!("  --caustic-photons <n> Override the total photon budget");
+    println!("  --caustic-radius <r>  Override the gather radius");
+    println!("  --caustic-weights <source=w,...|equal>  Override scene weights (e.g. env=4,area:0=2)");
     println!();
-    println!("ADVANCED FLAGS (still accepted on the CLI; prefer the matching renderer.toml key):");
-    println!("  --firefly <f>                          firefly_clamp (default 8.0; 0 = off)");
-    println!("  --aperture <f> / --focus-dist <f>      aperture / focus_dist");
-    println!("  --vignette <f> / --distortion <k>      vignette / distortion");
-    println!("  --convergence <pct> / --min-samples <n> convergence_pct / min_samples (with --adaptive)");
-    println!("  --no-photon-map                        no_photon_map = true  (disable caustic photon map)");
-    println!("  --no-photon-clamp                      photon_clamp = false  (unclamped, high-variance caustics)");
-    println!("  --caustic-source <source>              use only env, sun, or area:N photons; scene lighting stays intact");
-    println!("  --caustic-photons <n>                  Override total photon budget for convergence studies");
-    println!("  --caustic-weights <source=w,...>        Weight the photon budget by source, e.g. env=4,area:0=2 (default weight 1)");
-    println!("  --caustic-radius <r>                   Override gather radius for convergence studies");
-    println!("  --photon-seed <n>                      Seed photon emission independently of camera sampling");
-    println!("  --caustic-probe-grid <xmin> <xmax> <zmin> <zmax> <y> <step> <csv>  Write source irradiance on a horizontal receiver grid; probe-only mode");
-  println!("  --spectral-bundles <k>                 spectral_bundles = k  (1-8 wavelengths per dispersive path, default 1)");
-  println!("  --seed <n>                             seed = n  (independent RNG stream for noise studies, default 0)");
+    println!("DIAGNOSTICS:");
+    println!("  --linear-pfm <path>        Also save raw linear RGB radiance");
+    println!("  --caustic-pfm <path>       Also save the mapped caustic contribution as linear RGB");
+    println!("  --caustic-source <source>  Use only env, sun, or area:N photons; scene lighting stays intact");
+    println!("  --caustic-probe-grid <xmin> <xmax> <zmin> <zmax> <y> <step> <csv>");
+    println!("                             Write source irradiance on a horizontal receiver grid; probe-only mode");
+    println!("  --seed <n>                 Set the camera sampling seed (default: 0)");
+    println!("  --photon-seed <n>          Seed photon emission independently of camera sampling");
 }
 
 #[cfg(feature = "denoise")]
@@ -357,15 +361,20 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--caustic-photons" => r.caustic_num_photons = Some(val!().parse::<u32>()
                 .map_err(|e| format!("--caustic-photons: {e}"))?),
             "--caustic-weights" => {
-                r.caustic_weights = val!().split(',').map(|entry| {
-                    let (source, weight) = entry.split_once('=')
-                        .ok_or_else(|| format!("--caustic-weights: expected source=weight, got '{entry}'"))?;
-                    let source = source.trim().parse::<PhotonSourceId>()
-                        .map_err(|e| format!("--caustic-weights: {e}"))?;
-                    let weight = weight.trim().parse::<u32>().ok().filter(|&w| w > 0)
-                        .ok_or_else(|| format!("--caustic-weights: weight for '{source}' must be a positive integer"))?;
-                    Ok((source, weight))
-                }).collect::<Result<_, String>>()?;
+                let value = val!();
+                r.caustic_weights = Some(if value == "equal" {
+                    Vec::new()
+                } else {
+                    value.split(',').map(|entry| {
+                        let (source, weight) = entry.split_once('=')
+                            .ok_or_else(|| format!("--caustic-weights: expected source=weight or equal, got '{entry}'"))?;
+                        let source = source.trim().parse::<PhotonSourceId>()
+                            .map_err(|e| format!("--caustic-weights: {e}"))?;
+                        let weight = weight.trim().parse::<u32>().ok().filter(|&w| w > 0)
+                            .ok_or_else(|| format!("--caustic-weights: weight for '{source}' must be a positive integer"))?;
+                        Ok((source, weight))
+                    }).collect::<Result<_, String>>()?
+                });
             }
             "--caustic-radius" => {
                 let radius = val!().parse::<f32>().map_err(|e| format!("--caustic-radius: {e}"))?;
@@ -476,7 +485,7 @@ fn write_caustic_probe_grid(
 }
 
 fn run_render(args: RenderArgs) {
-    if args.no_photon_map && !args.caustic_weights.is_empty() {
+    if args.no_photon_map && args.caustic_weights.is_some() {
         eprintln!("Error: --caustic-weights requires photon mapping");
         std::process::exit(1);
     }
@@ -503,13 +512,13 @@ fn run_render(args: RenderArgs) {
     let photon_map_build_time = if !args.no_photon_map {
         let build_start = Instant::now();
         let budgets = scene.rebuild_caustics_with_power_clamp_and_seed(
-            args.photon_clamp, args.photon_seed, &args.caustic_weights,
+            args.photon_clamp, args.photon_seed, args.caustic_weights.as_deref(),
         ).unwrap_or_else(|e| {
-            eprintln!("Error: --caustic-weights: {e}");
+            eprintln!("Error allocating caustic photons: {e}");
             std::process::exit(1);
         });
         let elapsed = build_start.elapsed();
-        if !args.caustic_weights.is_empty() {
+        if !budgets.is_empty() && (args.caustic_weights.is_some() || !scene.caustic_weights.is_empty()) {
             let labels: Vec<_> = budgets.iter().map(|(source, count)| format!("{source}={count}")).collect();
             println!("Photon allocation: {}", labels.join(", "));
         }

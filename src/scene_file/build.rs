@@ -18,6 +18,7 @@ use crate::material::{
     BlackbodyLight, Dielectric, DiffuseLight, Lambertian, PbrMaterial, PearlMaterial, SpectralDielectric,
     SpectralMetal, SpectralMetalVariant, SSSMaterial,
 };
+use crate::photon::PhotonSourceId;
 use crate::plane::InfinitePlane;
 use crate::quad::{make_box, Quad};
 use crate::renderer::{Background, EnvMapData};
@@ -217,9 +218,16 @@ pub(crate) fn build(file: SceneFile, base: &std::path::Path) -> Result<SceneData
     }
 
     // ── Caustics ──────────────────────────────────────────────────────────────
-    let (enable_caustics, caustic_gather_radius, caustic_num_photons) = match file.caustics {
-        Some(c) => (c.enabled, c.gather_radius, c.num_photons),
-        None    => (false, 0.15, 500_000),
+    let (enable_caustics, caustic_gather_radius, caustic_num_photons, caustic_weights) = match file.caustics {
+        Some(c) => {
+            let weights = c.weights.into_iter().map(|(name, weight)| {
+                name.parse::<PhotonSourceId>()
+                    .map(|source| (source, weight))
+                    .map_err(|e| format!("[caustics.weights]: {e}"))
+            }).collect::<Result<Vec<_>, _>>()?;
+            (c.enabled, c.gather_radius, c.num_photons, weights)
+        }
+        None => (false, 0.15, 500_000, Vec::new()),
     };
 
     // ── Assemble SceneData ────────────────────────────────────────────────────
@@ -287,9 +295,11 @@ pub(crate) fn build(file: SceneFile, base: &std::path::Path) -> Result<SceneData
         }).collect(),
         caustic_gather_radius,
         caustic_num_photons,
+        caustic_weights,
         photon_map:    None,
         animation,
     };
+    scene.validate_caustic_weights().map_err(|e| format!("[caustics.weights]: {e}"))?;
     Ok(scene)
 }
 
