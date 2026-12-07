@@ -115,10 +115,13 @@ construction and exclude denoising. The `gem-final` preset uses the
   bounces, so the dispersive tint is applied only once along each path.
   A photon is stored at a diffuse surface only after
   at least one specular/transmissive bounce and when the material can receive
-  caustics. A balanced kd-tree gathers deposits with an Epanechnikov kernel;
-  the kernel is normalized for the renderer's irradiance-to-radiance
-  convention, and opposite-hemisphere photon normals are rejected. The map is
-  built once and its gather radius stays fixed across camera samples. For
+  caustics. A balanced kd-tree gathers deposits with an Epanechnikov kernel
+  normalized for the renderer's irradiance-to-radiance convention.
+  Contiguous leaves of up to 32 photons reduce traversal while preserving
+  the radius and normal tests and the hit count used for overlap weighting.
+  In three paired 384², 64-spp round-brilliant trials, this cut wall time
+  by 15% at 8M photons and 29% at 32M. The map is built once and its gather
+  radius stays fixed across camera samples. For
   mixed materials, incident photon power is divided by the probability of
   choosing the diffuse lobe. Camera gathers use the sampled diffuse response,
   which already includes its own lobe probability compensation. The

@@ -492,13 +492,13 @@ impl PhotonMaps {
 }
 
 // ── kd-tree build ─────────────────────────────────────────────────────────────
-// Balanced implicit kd-tree: the root of nodes[lo..=hi] is always at the
-// median index mid = (lo + hi) / 2 after partitioning by that node's axis.
-// Using subslices keeps the bookkeeping index-free.
+// Internal nodes partition their slice at the median. Small slices remain
+// contiguous leaves, scanned directly during a gather.
+const KD_LEAF_SIZE: usize = 32;
 
 fn kd_build(nodes: &mut [KdPhoton]) {
     let n = nodes.len();
-    if n == 0 { return; }
+    if n <= KD_LEAF_SIZE { return; }
 
     // Choose the axis with the widest spread across this subset.
     let mut min = [f32::INFINITY; 3];
@@ -528,11 +528,31 @@ fn kd_build(nodes: &mut [KdPhoton]) {
 
 fn kd_gather(nodes: &[KdPhoton], pos: &[f32; 3], r2: f32, normal: &[f32; 3], acc: &mut Color, hits: &mut u32) {
     let n = nodes.len();
-    if n == 0 { return; }
+    if n <= KD_LEAF_SIZE {
+        for node in nodes {
+            gather_photon(node, pos, r2, normal, acc, hits);
+        }
+        return;
+    }
 
     let mid  = n / 2;
     let node = &nodes[mid];
+    gather_photon(node, pos, r2, normal, acc, hits);
 
+    // Prune subtrees using the split plane distance.
+    let axis = node.axis as usize;
+    let sq = pos[axis] - node.pos[axis];
+    if sq <= 0.0 {
+        kd_gather(&nodes[..mid], pos, r2, normal, acc, hits);
+        if sq * sq < r2 { kd_gather(&nodes[mid + 1..], pos, r2, normal, acc, hits); }
+    } else {
+        kd_gather(&nodes[mid + 1..], pos, r2, normal, acc, hits);
+        if sq * sq < r2 { kd_gather(&nodes[..mid], pos, r2, normal, acc, hits); }
+    }
+}
+
+#[inline]
+fn gather_photon(node: &KdPhoton, pos: &[f32; 3], r2: f32, normal: &[f32; 3], acc: &mut Color, hits: &mut u32) {
     let dx = node.pos[0] - pos[0];
     let dy = node.pos[1] - pos[1];
     let dz = node.pos[2] - pos[2];
@@ -545,20 +565,6 @@ fn kd_gather(nodes: &[KdPhoton], pos: &[f32; 3], r2: f32, normal: &[f32; 3], acc
             *hits += 1;
             *acc += Color::new(node.power[0], node.power[1], node.power[2]) * (1.0 - d2 / r2);
         }
-    }
-
-    // Prune subtrees using the split plane distance.
-    let axis = node.axis as usize;
-    let sq   = pos[axis] - node.pos[axis]; // positive → query is right-of-split
-
-    if sq <= 0.0 {
-        // Query is on the left (low) side: always search left, only right if sphere extends past split.
-        kd_gather(&nodes[..mid], pos, r2, normal, acc, hits);
-        if sq * sq < r2 { kd_gather(&nodes[mid + 1..], pos, r2, normal, acc, hits); }
-    } else {
-        // Query is on the right (high) side.
-        kd_gather(&nodes[mid + 1..], pos, r2, normal, acc, hits);
-        if sq * sq < r2 { kd_gather(&nodes[..mid], pos, r2, normal, acc, hits); }
     }
 }
 
@@ -639,6 +645,55 @@ mod tests {
 
     fn diffuse() -> Arc<dyn Material> {
         Arc::new(Lambertian { texture: Texture::from(Color::new(0.7, 0.7, 0.7)) })
+    }
+
+    #[test]
+    fn kd_leaves_match_brute_force_gather() {
+        for count in [0, 1, KD_LEAF_SIZE, KD_LEAF_SIZE + 1, 257] {
+            // Binary fractions put some deposits exactly on query radii.
+            let make_photons = || (0..count).rev().map(|i| KdPhoton {
+                pos: [
+                    (i % 9) as f32 * 0.125,
+                    ((i / 9) % 7) as f32 * 0.125,
+                    (i / 63) as f32 * 0.125,
+                ],
+                power: [0.25, 0.5 + (i % 3) as f32 * 0.125, 1.0],
+                nor: [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]][i % 3],
+                axis: 0,
+            }).collect::<Vec<_>>();
+            let original = make_photons();
+            let mut tree = make_photons();
+            kd_build(&mut tree);
+
+            for pos in [[0.0, 0.0, 0.0], [0.5, 0.25, 0.25], [4.0, 0.0, 0.0]] {
+                for normal in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]] {
+                    let query = Vec3::new(pos[0], pos[1], pos[2]);
+                    let query_normal = Vec3::new(normal[0], normal[1], normal[2]);
+                    for r2 in [0.015625, 0.25, 4.0] {
+                        let mut expected = Color::default();
+                        let mut expected_hits = 0;
+                        for photon in &original {
+                            let offset = Vec3::new(photon.pos[0], photon.pos[1], photon.pos[2]) - query;
+                            let d2 = offset.length_squared();
+                            let facing = Vec3::new(photon.nor[0], photon.nor[1], photon.nor[2])
+                                .dot(query_normal);
+                            if d2 < r2 && facing > 0.0 {
+                                expected_hits += 1;
+                                expected += Color::new(photon.power[0], photon.power[1], photon.power[2]) * (1.0 - d2 / r2);
+                            }
+                        }
+                        let mut actual = Color::default();
+                        let mut hits = 0;
+                        kd_gather(&tree, &pos, r2, &normal, &mut actual, &mut hits);
+                        assert_eq!(hits, expected_hits, "{count} photons, query at {pos:?}");
+                        for channel in 0..3 {
+                            assert!((actual[channel] - expected[channel]).abs() <= 1e-5 * expected[channel].max(1.0),
+                                "{count} photons, query at {pos:?}: {actual:?} vs {expected:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
