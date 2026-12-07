@@ -3,7 +3,11 @@
 # scene's num_photons or reduce gather_radius when comparing fine caustic detail.
 # Unclamped photon powers have higher variance and can produce bright speckles.
 samples = 2048
+adaptive = false
 spectral_bundles = 1
 firefly_clamp = 0
+no_photon_map = false
 photon_clamp = false
+caustic_min_photons = 0
+denoise = 0.0
 tonemapper = "aces"

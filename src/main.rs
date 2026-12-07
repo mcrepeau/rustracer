@@ -173,7 +173,6 @@ pub(crate) struct RenderArgs {
     pub(crate) spin:            Option<f32>,
     pub(crate) spectral_bundles: u32,
     pub(crate) seed:             u64,
-    #[cfg(feature = "denoise")]
     pub(crate) denoise:    Option<f32>,
 }
 
@@ -222,7 +221,6 @@ impl Default for RenderArgs {
             spin:            None,
             spectral_bundles: 1,
             seed:             0,
-            #[cfg(feature = "denoise")]
             denoise:    None,
         }
     }
@@ -286,8 +284,8 @@ fn print_help() {
     println!("  --tonemapper <name>  agx or aces             (default: agx)");
     println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
     println!("  --convergence <pct> / --min-samples <n>  Set adaptive target and minimum valid SPP (at least 4)");
-    #[cfg(feature = "denoise")]
-    println!("  --denoise [strength] Run OIDN with a uniform blend in [0.0, 1.0] (default: 1.0)");
+    println!("  --denoise [strength] Uniform OIDN blend (bare flag: 1.0; 0 skips OIDN)");
+    println!("                       Positive strengths require the denoise feature");
     println!("  --spectral-bundles <k>  Wavelengths per dispersive path (1-8, default: 1)");
     println!("  --firefly <f>           Firefly clamp (default: 8.0; 0 = off)");
     println!();
@@ -309,12 +307,12 @@ fn print_help() {
     println!("  --photon-seed <n>          Seed photon emission independently of camera sampling");
 }
 
-#[cfg(feature = "denoise")]
-pub(crate) fn set_denoise(r: &mut RenderArgs, strength: f32) { r.denoise = Some(strength); }
-#[cfg(not(feature = "denoise"))]
-#[cfg_attr(not(feature = "denoise"), allow(dead_code))] // called from render_config only with the feature
-pub(crate) fn set_denoise(_r: &mut RenderArgs, _strength: f32) {
-    eprintln!("note: preset wants OIDN denoising but this binary lacks the 'denoise' feature; rendering raw (rebuild: cargo build --release --features denoise)");
+pub(crate) fn set_denoise(r: &mut RenderArgs, strength: f32) -> Result<(), String> {
+    if !strength.is_finite() {
+        return Err("denoise strength must be finite".into());
+    }
+    r.denoise = (strength > 0.0).then_some(strength.min(1.0));
+    Ok(())
 }
 
 fn parse_render_args() -> Result<RenderArgs, String> {
@@ -430,21 +428,20 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--frames"    => r.frames = Some(val!().parse::<u32>().map_err(|e| format!("--frames: {e}"))?),
             "--spin"      => r.spin = Some(val!().parse::<f32>().map_err(|e| format!("--spin: {e}"))?),
             "--denoise"    => {
-                #[cfg(feature = "denoise")]
-                {
-                    let strength = match it.peek() {
-                        Some(s) if s.parse::<f32>().is_ok() => {
-                            it.next().unwrap().parse::<f32>().unwrap().clamp(0.0, 1.0)
-                        }
-                        _ => 1.0,
-                    };
-                    r.denoise = Some(strength);
-                    if let Some(budget) = &mut r.gem_sampling {
-                        budget.surroundings_denoise = None;
-                    }
-                }
+                let strength = if let Some(value) = it.peek().and_then(|s| s.parse::<f32>().ok()) {
+                    let _ = it.next();
+                    value
+                } else {
+                    1.0
+                };
+                set_denoise(&mut r, strength)?;
                 #[cfg(not(feature = "denoise"))]
-                return Err("--denoise requires the 'denoise' feature (rebuild with: cargo run --features denoise)".to_string());
+                if r.denoise.is_some() {
+                    return Err("positive --denoise strengths require the 'denoise' feature (rebuild with: cargo run --features denoise)".into());
+                }
+                if let Some(budget) = &mut r.gem_sampling {
+                    budget.surroundings_denoise = None;
+                }
             }
             other => return Err(format!("Unknown flag '{other}'. Run with --help for usage.")),
         }
@@ -574,8 +571,7 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
     let animation_output = is_anim.then(|| args.output.as_deref().unwrap_or("."));
     #[cfg(feature = "denoise")]
     let gem_sampling = args.gem_sampling.filter(|_| {
-        !args.adaptive && !is_anim && scene.cam_init.aperture == 0.0
-            && args.denoise.is_some_and(|blend| blend > 0.0)
+        !args.adaptive && !is_anim && scene.cam_init.aperture == 0.0 && args.denoise.is_some()
     });
     #[cfg(not(feature = "denoise"))]
     let gem_sampling: Option<GemSampling> = None;
@@ -619,6 +615,10 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
     if let Some(blend) = args.denoise {
         if blend < 1.0 { println!("Denoiser:   OIDN ({:.0}% blend)", blend * 100.0); }
         else           { println!("Denoiser:   OIDN"); }
+    }
+    #[cfg(not(feature = "denoise"))]
+    if args.denoise.is_some() {
+        eprintln!("Note: rendering raw because this build lacks the 'denoise' feature.");
     }
     println!();
 

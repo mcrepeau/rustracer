@@ -2,7 +2,10 @@
 # The uniform count applies with adaptive sampling, motion blur, depth of field,
 # raw output, or a scene without visible dispersive geometry.
 samples = 169
+adaptive = false
 spectral_bundles = 4
+no_photon_map = false
+photon_clamp = true
 denoise = 0.95
 firefly_clamp = 0
 tonemapper = "aces"

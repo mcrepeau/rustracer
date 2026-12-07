@@ -392,8 +392,10 @@ compared with the analytic mean of 1.0.
 - `report_to_toml.py` (IGI today, GIA planned) ingests a grading report PDF
   and emits a complete scene TOML: gem from the reported proportions, chart
   card / lights / camera framing, `[caustics]`, `rest_on`, orbit animation.
-- Presets (`presets/*.toml`) layer over CLI flags; precedence is defaults <
-  renderer.toml/--config < --preset < CLI.
+- Settings load in ascending precedence from built-in defaults, base config,
+  preset, and explicit CLI flags. Shipped presets pin fixed sampling, spectral
+  bundles, denoising, firefly clamping, and photon-map settings. A zero denoise
+  strength clears any inherited request before the frame output stage.
 - `spin_stills.py` renders one crisp still per `--spin` degree (static gem
   yaw via `load_with`, no motion blur).
 - `render_qa.py` is a manual artifact linter (black dots, fireflies, hue

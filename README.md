@@ -36,9 +36,9 @@ highest): **built-in defaults < `renderer.toml` (auto-loaded from the working di
 usual look in `renderer.toml` once, then render a series with almost no flags:
 
 ```toml
-# renderer.toml — every key optional; unknown keys are ignored (e.g. `denoise` without the feature)
+# renderer.toml — every key optional; unknown keys are ignored
 samples = 64
-denoise = 1.0            # needs --features denoise
+denoise = 1.0            # 0 skips OIDN; positive values need --features denoise
 spectral_bundles = 4     # k wavelengths per dispersive path (1-8; 1 = classic hero wavelength)
 seed = 0                 # RNG stream offset for independent renders (0 = default stream)
 exposure = 1.15
@@ -74,11 +74,17 @@ rustracer --render --scene scenes/702531654.toml --preset final --output out.png
 | `gem-final` | `presets/gem-final.toml` | 289 spp and 95% OIDN on the visible gem and its silhouette, 81 spp and 98% OIDN around it, 4 spectral bundles, camera firefly clamp off, ACES. |
 | `reference` | `presets/reference.toml` | 2048 spp × 1 bundle, no denoising, camera and photon power clamps off — noisy, high-variance caustic reference (~342 s on the same render) |
 
+The shipped presets set their sampling mode, spectral bundles, denoising, and
+photon-map settings explicitly. Job settings such as image size and exposure
+can come from `renderer.toml`. The presets that use a photon map honor the scene's
+caustic enable switch.
+
 For denoised pinhole stills, `gem-final` assigns its sample budgets and feathers its
 OIDN blend using a camera visibility pass. Other render modes use the preset’s
 regular 169-spp budget and a uniform OIDN blend when enabled. An explicit
-`--samples` sets the whole-frame count or adaptive cap. An explicit
-`--denoise` sets a uniform blend.
+`--samples` sets the whole-frame count or adaptive cap. A positive explicit
+`--denoise` sets a uniform blend. `--denoise 0` skips OIDN entirely and works
+in builds without OIDN.
 
 Use `gem-final` as the default for finished gem renders. It budgets at least
 16 million photons when photon mapping is active, and scenes generated from reports
@@ -106,7 +112,7 @@ the scene content, the other the camera and the compute, so they never mix.
 --animate            render the scene's animation; still renders are the default
 --frames <n>         with --animate, cap the animation to its first N frames
 --spin <deg>         override every [[gems]] spin; render one crisp still per angle
---denoise [strength] run OIDN with a uniform blend in [0.0, 1.0] (default: 1.0; requires the denoise feature)
+--denoise [strength] uniform OIDN blend (bare flag: 1.0; 0 skips OIDN; positive strengths require the denoise feature)
 --spectral-bundles <k> k-wavelength spectral bundles per dispersive path, 1-8 (default: 1 = classic hero wavelength; the first dispersive refraction splits into k per-wavelength sub-paths)
 --seed <n>           RNG stream offset for independent renders (default: 0)
 ```

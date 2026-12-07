@@ -7,8 +7,8 @@
 //!     <  `--preset NAME`  — sugar for `presets/NAME.toml`
 //!     <  explicit command-line flags
 //!
-//! Every key is optional and unknown keys are ignored, so one file works with and
-//! without the `denoise` feature (the `denoise` key is silently ignored without it).
+//! Every key is optional. Positive `denoise` values request OIDN, and zero
+//! clears an inherited request. Builds without the feature render raw.
 //!
 //! Example `renderer.toml`:
 //!
@@ -24,9 +24,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 use crate::output::ToneMapper;
-use crate::RenderArgs;
-#[cfg(feature = "denoise")]
-use crate::set_denoise;
+use crate::{set_denoise, RenderArgs};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub(crate) struct GemSampling {
@@ -61,7 +59,6 @@ pub struct RenderConfig {
     pub spin:            Option<f32>,
     pub spectral_bundles: Option<u32>,
     pub seed:            Option<u64>,
-    #[cfg(feature = "denoise")]
     pub denoise:         Option<f32>,
 }
 
@@ -142,9 +139,8 @@ impl RenderConfig {
                 other  => return Err(format!("config tonemapper '{other}': use agx or aces")),
             };
         }
-        #[cfg(feature = "denoise")]
         if let Some(v) = self.denoise {
-            set_denoise(r, v.clamp(0.0, 1.0));
+            set_denoise(r, v)?;
         }
         Ok(())
     }
@@ -240,19 +236,42 @@ mod tests {
     }
 
     #[test]
-    fn shipped_presets_parse() {
-        // cargo test runs with CWD = crate root, so presets/*.toml resolve
-        for name in ["preview", "final", "gem-final", "reference"] {
+    fn shipped_presets_override_base_quality_settings() {
+        for (name, no_photon_map, photon_clamp, denoises) in [
+            ("preview", true, true, true),
+            ("final", false, true, true),
+            ("gem-final", false, true, true),
+            ("reference", false, false, false),
+        ] {
             let (cfg, path) = load_preset(name).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(path.ends_with(&format!("presets/{name}.toml")));
+            let base = RenderConfig {
+                width: Some(320),
+                exposure: Some(1.25),
+                adaptive: Some(true),
+                no_photon_map: Some(!no_photon_map),
+                photon_clamp: Some(!photon_clamp),
+                caustic_min_photons: Some(19_000_000),
+                spectral_bundles: Some(8),
+                firefly_clamp: Some(37.0),
+                denoise: Some(0.7),
+                ..Default::default()
+            };
             let mut r = RenderArgs::default();
+            base.apply_to(&mut r).unwrap();
             cfg.apply_to(&mut r).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(r.samples.unwrap_or(0) > 0, "{name}");
+            assert!(!r.adaptive, "{name}");
+            assert_eq!(r.no_photon_map, no_photon_map, "{name}");
+            assert_eq!(r.photon_clamp, photon_clamp, "{name}");
+            assert_eq!(r.caustic_min_photons, cfg.caustic_min_photons.unwrap(), "{name}");
+            assert_eq!(r.spectral_bundles, cfg.spectral_bundles.unwrap(), "{name}");
+            assert_eq!(r.firefly.clamp, cfg.firefly_clamp.unwrap(), "{name}");
+            let strength = cfg.denoise.unwrap();
+            assert_eq!(r.denoise, denoises.then_some(strength), "{name}");
+            assert_eq!(r.width, 320, "{name}");
+            assert_eq!(r.exposure, 1.25, "{name}");
         }
-        // don't hard-code spp values: preset files are user-editable
-        let (final_cfg, _) = load_preset("final").unwrap();
-        assert!(final_cfg.samples.unwrap_or(0) > 0);
-        let (ref_cfg, _) = load_preset("reference").unwrap();
-        assert!(ref_cfg.samples.unwrap_or(0) > 0);
     }
 
     #[test]
