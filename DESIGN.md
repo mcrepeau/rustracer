@@ -91,7 +91,7 @@ allocation is set before camera sampling. Explicit `--samples`, adaptive
 sampling, animation, depth of field, raw output, and frames with no visible
 dispersive geometry use the regular camera sampling path.
 
-On the round brilliant studio scene, the new allocation and 95% OIDN
+On the round brilliant studio scene, the new allocation and uniform 95% OIDN
 reduced denoised gem-interior RGB variation across two camera seeds from
 4.75 to 3.81 display levels at 1080×1080. Full render time including OIDN
 rose from 43.6 to 47.0 s in the same optimized development build. In
@@ -348,6 +348,15 @@ compared with the analytic mean of 1.0.
   scale. A 75% blend slightly improved the facet-edge error but left more
   variation on flat facets. Full blending smoothed the floor caustic edges
   further. The 90% setting balances those effects for the final preset.
+- Denoised pinhole stills with `gem-final` run one full-frame OIDN pass.
+  The renderer blends its linear output at 95% inside the padded gem mask
+  and feathers out to 98% over 12 pixels at 1080p. In paired-seed trials,
+  this cut floor luminance variation by 42% in the studio render and 38%
+  in the area-light caustic scene. The gem and its silhouette matched the
+  uniform 95% baseline pixel for pixel. In the area-light scene, the
+  95th percentile of the smoothed luminance change on the brightest
+  mapped caustics was 0.17 on the 0–255 scale. A positive explicit `--denoise`
+  sets the uniform blend and retains the gem sampling allocation.
 
 ## Gem geometry and placement
 

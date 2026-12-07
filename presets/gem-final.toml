@@ -10,3 +10,4 @@ tonemapper = "aces"
 [gem_sampling]
 gem = 289
 surroundings = 81
+surroundings_denoise = 0.98

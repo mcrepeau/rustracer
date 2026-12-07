@@ -32,6 +32,7 @@ use crate::set_denoise;
 pub(crate) struct GemSampling {
     pub gem: u32,
     pub surroundings: u32,
+    pub surroundings_denoise: Option<f32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -108,6 +109,9 @@ impl RenderConfig {
             {
                 return Err("gem_sampling needs square sample counts with gem > surroundings > 0"
                     .to_string());
+            }
+            if budget.surroundings_denoise.is_some_and(|blend| !(0.0..=1.0).contains(&blend)) {
+                return Err("gem_sampling.surroundings_denoise must be between 0 and 1".to_string());
             }
             r.gem_sampling = Some(budget);
         }
@@ -251,10 +255,12 @@ mod tests {
     fn gem_sampling_uses_complete_grids_and_a_uniform_overlay_clears_it() {
         let mut args = RenderArgs::default();
         let cfg: RenderConfig =
-            toml::from_str("[gem_sampling]\ngem = 16\nsurroundings = 4").unwrap();
+            toml::from_str("[gem_sampling]\ngem = 16\nsurroundings = 4\nsurroundings_denoise = 0.98")
+                .unwrap();
         cfg.apply_to(&mut args).unwrap();
         let budget = args.gem_sampling.unwrap();
         assert_eq!((budget.gem, budget.surroundings), (16, 4));
+        assert_eq!(budget.surroundings_denoise, Some(0.98));
 
         let uniform: RenderConfig = toml::from_str("samples = 9").unwrap();
         uniform.apply_to(&mut args).unwrap();

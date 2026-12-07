@@ -71,12 +71,14 @@ rustracer --render --scene scenes/702531654.toml --preset final --output out.png
 |---|---|---|
 | `preview` | `presets/preview.toml` | 32 spp, photon map off, OIDN blend 0.8 — fast composition/material iteration (~3 s on the 1080² gem render) |
 | `final` | `presets/final.toml` | 256 spp × 2 spectral bundles, OIDN blend 0.9, camera firefly clamp off, ACES — clean shipping stills (~64 s on the same render) |
-| `gem-final` | `presets/gem-final.toml` | 289 spp on the visible gem and its silhouette, 81 spp around it, 4 spectral bundles, 95% OIDN, camera firefly clamp off, ACES. |
+| `gem-final` | `presets/gem-final.toml` | 289 spp and 95% OIDN on the visible gem and its silhouette, 81 spp and 98% OIDN around it, 4 spectral bundles, camera firefly clamp off, ACES. |
 | `reference` | `presets/reference.toml` | 2048 spp × 1 bundle, no denoising, camera and photon power clamps off — noisy, high-variance caustic reference (~342 s on the same render) |
 
-For denoised pinhole stills, `gem-final` assigns its two sample budgets using a camera
-visibility pass. Other render modes use the preset's regular 169-spp budget.
-An explicit `--samples` sets the uniform count or the adaptive cap for the whole frame.
+For denoised pinhole stills, `gem-final` assigns its sample budgets and feathers its
+OIDN blend using a camera visibility pass. Other render modes use the preset’s
+regular 169-spp budget and a uniform OIDN blend when enabled. An explicit
+`--samples` sets the whole-frame count or adaptive cap. An explicit
+`--denoise` sets a uniform blend.
 
 Add your own by dropping a file in `presets/` (or anywhere, via `--config PATH`).
 
@@ -99,7 +101,7 @@ the scene content, the other the camera and the compute, so they never mix.
 --animate            render the scene's animation; still renders are the default
 --frames <n>         with --animate, cap the animation to its first N frames
 --spin <deg>         override every [[gems]] spin; render one crisp still per angle
---denoise [strength] run OIDN after render; optional blend in [0.0, 1.0] (default: 1.0; requires the denoise feature)
+--denoise [strength] run OIDN with a uniform blend in [0.0, 1.0] (default: 1.0; requires the denoise feature)
 --spectral-bundles <k> k-wavelength spectral bundles per dispersive path, 1-8 (default: 1 = classic hero wavelength; the first dispersive refraction splits into k per-wavelength sub-paths)
 --seed <n>           RNG stream offset for independent renders (default: 0)
 ```

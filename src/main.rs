@@ -285,7 +285,7 @@ fn print_help() {
     println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
     println!("  --convergence <pct> / --min-samples <n>  Set adaptive target and minimum valid SPP (at least 4)");
     #[cfg(feature = "denoise")]
-    println!("  --denoise [strength] Run OIDN after render; optional strength in [0.0, 1.0] (default: 1.0)");
+    println!("  --denoise [strength] Run OIDN with a uniform blend in [0.0, 1.0] (default: 1.0)");
     println!("  --spectral-bundles <k>  Wavelengths per dispersive path (1-8, default: 1)");
     println!("  --firefly <f>           Firefly clamp (default: 8.0; 0 = off)");
     println!();
@@ -437,6 +437,9 @@ fn parse_render_args() -> Result<RenderArgs, String> {
                         _ => 1.0,
                     };
                     r.denoise = Some(strength);
+                    if let Some(budget) = &mut r.gem_sampling {
+                        budget.surroundings_denoise = None;
+                    }
                 }
                 #[cfg(not(feature = "denoise"))]
                 return Err("--denoise requires the 'denoise' feature (rebuild with: cargo run --features denoise)".to_string());
@@ -683,6 +686,10 @@ fn run_render(args: RenderArgs) {
         });
         let (samples_max, sampling) = if let Some((budget, mask)) = &gem_budget {
             println!("Samples:    {} gem / {} surroundings", budget.gem, budget.surroundings);
+            #[cfg(feature = "denoise")]
+            if let Some(blend) = budget.surroundings_denoise {
+                println!("Surroundings OIDN: {:.0}% blend", blend * 100.0);
+            }
             (budget.gem, PixelSampling::Gem {
                 gem_strata: budget.gem.isqrt(),
                 surroundings_strata: budget.surroundings.isqrt(),
@@ -819,14 +826,19 @@ fn run_render(args: RenderArgs) {
             let (alb, nrm) = render_aux_pass(args.width, args.height, &camera,
                                              scene.world.as_ref(), &scene.background);
             match denoise::denoise_rgb(args.width, args.height, color, alb, nrm) {
-                Some(denoised) => {
-                    let output: Vec<Color> = if blend < 1.0 {
-                        denoised.iter().zip(raw.iter())
-                            .map(|(&den, &r)| den * blend + r * (1.0 - blend))
-                            .collect()
-                    } else {
-                        denoised
-                    };
+                Some(mut denoised) => {
+                    let regional = gem_budget.as_ref().and_then(|(budget, mask)| {
+                        budget.surroundings_denoise.map(|strength| (strength, mask))
+                    });
+                    if let Some((surroundings, mask)) = regional {
+                        denoise::blend_gem_surroundings(
+                            &mut denoised, &raw, mask, args.width as usize, blend, surroundings,
+                        );
+                    } else if blend < 1.0 {
+                        for (den, &raw) in denoised.iter_mut().zip(&raw) {
+                            *den = *den * blend + raw * (1.0 - blend);
+                        }
+                    }
                     let path = if is_anim {
                         let out_dir = args.output.as_deref().unwrap_or(".");
                         format!("{out_dir}/{slug}_{frame_idx:04}.png")
@@ -837,7 +849,7 @@ fn run_render(args: RenderArgs) {
                     };
                     // output is already per-pixel-normalized; samples=1 so save_png
                     // applies exposure directly without a second division
-                    let output = apply_optics(&output, args.width, args.height, args.vignette, args.distortion);
+                    let output = apply_optics(&denoised, args.width, args.height, args.vignette, args.distortion);
                     save_png(&output, 1, None, scene.name,
                              args.width, args.height, args.exposure, args.tonemapper,
                              Some(actual_spp), Some(&path));
