@@ -3,6 +3,7 @@ use rand::Rng;
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
 use rayon::prelude::*;
+use crate::aabb::Aabb;
 use crate::hittable::Hittable;
 use crate::ray::Ray;
 use crate::vec3::{Color, Point3, Vec3};
@@ -18,6 +19,33 @@ struct KdPhoton {
 
 const DISK_R: f32 = 20.0;
 pub const PHOTON_MAX_DEPTH: i32 = 12;
+
+fn distant_sampling_disk(bounds: Option<Aabb>) -> (Point3, f32) {
+    // Keep the existing footprint around the caustic casters, including the
+    // cap for geometry with proxy bounds.
+    let Some(bb) = bounds else { return (Point3::default(), DISK_R); };
+    let clip = |v: f32| v.clamp(-1.0e3, 1.0e3);
+    let min = Vec3::new(clip(bb.min.x), clip(bb.min.y), clip(bb.min.z));
+    let max = Vec3::new(clip(bb.max.x), clip(bb.max.y), clip(bb.max.z));
+    ((min + max) * 0.5, ((max - min).length() * 0.5).max(1.0e-3))
+}
+
+fn distant_launch_distance(center: Point3, radius: f32, scene_bounds: Option<Aabb>, to_source: Vec3) -> f32 {
+    let Some(bb) = scene_bounds else { return radius; };
+    // Project the upstream corner of the finite scene bounds onto the light
+    // axis. Moving the disk along that axis preserves its area and ray lines.
+    let corner = Point3::new(
+        if to_source.x >= 0.0 { bb.max.x } else { bb.min.x },
+        if to_source.y >= 0.0 { bb.max.y } else { bb.min.y },
+        if to_source.z >= 0.0 { bb.max.z } else { bb.min.z },
+    );
+    let projection = (corner - center).dot(to_source);
+    // Clear the ray's near cutoff and leave room for world-space rounding
+    // when constructing the origin.
+    let scale = corner.x.abs().max(corner.y.abs()).max(corner.z.abs()).max(radius);
+    let padding = 0.002 + 8.0 * f32::EPSILON * scale;
+    radius.max(projection + padding)
+}
 
 #[derive(Clone, Copy)]
 enum PhotonEmitter {
@@ -154,32 +182,15 @@ impl PhotonMap {
         let up          = if sun_down.x.abs() < 0.999 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
         let t           = sun_down.cross(up).unit();
         let b           = sun_down.cross(t);
-        // Size the emission disk to the *real* geometry: photon_bounds() excludes
-        // proxy shapes (InfinitePlane reports ±1e5), so in a plane-floor scene the
-        // disk hugs the actual objects instead of wasting ~every photon on empty
-        // floor (hit fraction ~(object_r / disk_r)^2).  The disk is centred on the
-        // bounds, pushed out along the sun direction, with the bounding-sphere radius,
-        // which provably covers the geometry's projection onto the disk plane.
-        // ±SCENE_CLIP remains as a sanity bound for huge real scenes; the radius is
-        // floored so disk_area stays > 0 for degenerate (point-like) bounds.
-        const SCENE_CLIP: f32 = 1.0e3;
-        // Prefer the bounds of the caustic CASTERERS (specular objects such as
-        // the gem): sizing the disk to the whole scene — a big floor disk, say —
-        // wastes ~(caster_r / scene_r)^2 of the emitted photons and leaves the
-        // caustic map nearly empty.  Fall back to the full finite bounds when no
-        // caster exists.
-        let bounds = world.caustic_caster_bounds().or_else(|| world.photon_bounds());
-        let (disk_center, disk_r) = match bounds {
-            Some(bb) => {
-                let clip = |v: f32| v.clamp(-SCENE_CLIP, SCENE_CLIP);
-                let min = Vec3::new(clip(bb.min.x), clip(bb.min.y), clip(bb.min.z));
-                let max = Vec3::new(clip(bb.max.x), clip(bb.max.y), clip(bb.max.z));
-                let c = (min + max) * 0.5;
-                let r = ((max - min).length() * 0.5).max(1.0e-3);
-                (c + sun_dir.unit() * r, r)
-            }
-            None => (sun_dir.unit() * 30.0, DISK_R), // only proxy geometry: old fallback
+        let scene_bounds = world.photon_bounds();
+        let caster_bounds = world.caustic_caster_bounds().or(scene_bounds);
+        let (center, disk_r) = distant_sampling_disk(caster_bounds);
+        let launch_distance = if caster_bounds.is_some() {
+            distant_launch_distance(center, disk_r, scene_bounds, -sun_down)
+        } else {
+            30.0 // fallback for scenes without finite bounds
         };
+        let disk_center = center - sun_down * launch_distance;
         let disk_area   = PI * disk_r * disk_r;
         let power       = sun_irradiance * (disk_area / num_photons as f32);
         // Storage max-channel clamp proportional to the mean per-photon power: a
@@ -220,18 +231,9 @@ impl PhotonMap {
         clamp_power:   bool,
         seed:          u64,
     ) -> Self {
-        const SCENE_CLIP: f32 = 1.0e3;
-        // Same disk-sizing rule as build(): hug the caustic casters.
-        let bounds = world.caustic_caster_bounds().or_else(|| world.photon_bounds());
-        let (center, disk_r) = match bounds {
-            Some(bb) => {
-                let clip = |v: f32| v.clamp(-SCENE_CLIP, SCENE_CLIP);
-                let min = Vec3::new(clip(bb.min.x), clip(bb.min.y), clip(bb.min.z));
-                let max = Vec3::new(clip(bb.max.x), clip(bb.max.y), clip(bb.max.z));
-                (((min + max) * 0.5), ((max - min).length() * 0.5).max(1.0e-3))
-            }
-            None => (Vec3::new(0.0, 0.0, 0.0), DISK_R),
-        };
+        let scene_bounds = world.photon_bounds();
+        let caster_bounds = world.caustic_caster_bounds().or(scene_bounds);
+        let (center, disk_r) = distant_sampling_disk(caster_bounds);
         let disk_area = PI * disk_r * disk_r;
         // Estimate E[max(L)/p] with a deterministic pre-pass when clamping is
         // enabled. Reference renders can skip both this clamp and its pre-pass.
@@ -264,7 +266,8 @@ impl PhotonMap {
                 let b       = travel.cross(t);
                 let r       = disk_r * rng.gen::<f32>().sqrt();
                 let phi     = 2.0 * PI * rng.gen::<f32>();
-                let origin  = center + to_env * disk_r + t * (r * phi.cos()) + b * (r * phi.sin());
+                let distance = distant_launch_distance(center, disk_r, scene_bounds, to_env);
+                let origin = center + to_env * distance + t * (r * phi.cos()) + b * (r * phi.sin());
                 // Unbiased per-photon power for importance sampling: L(d)/p(d) * disk_area / n.
                 let power   = env.sample(to_env) * (disk_area / (pdf * num_photons as f32));
                 trace_photon(world, origin, travel, power_clamp, power, &mut rng)
@@ -623,6 +626,33 @@ mod tests {
             None, Color::new(1.0, 1.0, 1.0), &mut rng,
         ).expect("transmitted photon reaches the floor");
         assert_eq!(deposit.power, [expected.x, expected.y, expected.z]);
+    }
+
+    #[test]
+    fn distant_photons_hit_occluders_outside_caster_bounds() {
+        let clear_glass = Arc::new(Dielectric { ir: 1.5 });
+        let open = BvhTree::from_list(sphere_above_floor(clear_glass.clone()));
+        let mut blocked = sphere_above_floor(clear_glass);
+        blocked.add(Quad::new(
+            Point3::new(-2.0, 3.0, -2.0), Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 4.0), diffuse(),
+        ));
+        let blocked = BvhTree::from_list(blocked);
+
+        let sun_map = |world| PhotonMap::build_seeded(
+            world, Vec3::new(0.0, 1.0, 0.0), Color::new(1.0, 1.0, 1.0), 20_000, 0.04, false, 7,
+        );
+        assert!(!sun_map(&open).is_empty());
+        assert!(sun_map(&blocked).is_empty(), "the ceiling blocks every sun photon");
+
+        // Light comes only from a small cap around zenith, including the
+        // bilinear footprint, so the same quad blocks the entire HDRI source.
+        let image = image::Rgb32FImage::from_fn(4, 16, |_, y| image::Rgb([f32::from(y == 0); 3]));
+        let env = crate::renderer::EnvMapData::new(image);
+        let env_map = |world| PhotonMap::build_env_seeded(world, &env, 20_000, 0.04, false, 7);
+        assert!(env_map(&open).nodes.iter().any(|photon| photon.power[0] > 0.0));
+        assert!(env_map(&blocked).nodes.iter().all(|photon| photon.power == [0.0; 3]),
+            "the ceiling blocks every powered environment photon");
     }
 
     struct PerfectTestMirror { reflectance: f32 }

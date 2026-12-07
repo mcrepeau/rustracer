@@ -87,8 +87,12 @@ construction and exclude denoising. The `gem-final` preset uses the
 
 - **Emission and normalization.** The photon disk is sized to caustic-caster
   bounds (`Material::casts_caustics()`; wrappers forward bounds), falling back
-  to finite photon bounds when no caster is identified. This avoids spending
-  most emissions over empty floor area. Physical-sun photons travel along the
+  to finite photon bounds when no caster is identified. Sun and environment
+  launch planes are placed upstream of the finite scene bounds along each
+  incoming direction. Moving the disk along that axis preserves its sampling
+  footprint and lets photons encounter blockers outside the caster bounds.
+  Infinite-plane proxies are excluded from the launch bounds.
+  Physical-sun photons travel along the
   sun-disc center direction; their power uses the sun radiance integrated over
   the same finite disc solid angle used by direct lighting. This preserves
   integrated source power while approximating the disc's angular extent as a
@@ -156,6 +160,15 @@ construction and exclude denoising. The `gem-final` preset uses the
   512²/256 spp favored radius 0.03 and 8M photons against a 1000 spp image.
   Treat that as a starting point for that scene and setup, not a general
   optimum.
+- **Spectral state and distant-source visibility checks.** In an unclamped
+  probe, a zero-dispersion spectral sphere and a clear sphere with the same
+  IOR agree within 1.8% per channel after the photon preserves its spectral
+  tint flag. A finite ceiling outside the caster bounds reduces mapped
+  irradiance to zero for both an overhead sun and a zenith-only HDRI.
+  Paired 384², 64 spp renders with 8M photons and matched seeds reduced
+  whole-frame mean mapped luminance from 0.01786 to 0.01047 on the round
+  brilliant and from 0.06928 to 0.02642 on the oval. The earlier budget and
+  radius studies below used the previous photon transport.
 - **Map-only convergence check (2026-12-06).** On
   `scenes/env_area_caustic_validation_702531654.toml`, the irradiance probe
   sampled 5,014 visible floor points on a 0.01-unit grid over
