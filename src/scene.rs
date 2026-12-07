@@ -2,13 +2,66 @@ use std::sync::Arc;
 use crate::animation::AnimationData;
 use crate::camera::SceneCameraParams;
 use crate::hittable::{Hittable, HittableList};
-use crate::photon::{PhotonMap, PhotonMaps};
+use crate::photon::{PhotonMap, PhotonMaps, PhotonSourceId};
 use crate::renderer::{Background, sun_solid_angle};
 use crate::vec3::{Color, Point3, Vec3};
 
 #[inline]
 fn physical_sun_irradiance(radiance: Color) -> Color {
     radiance * sun_solid_angle()
+}
+
+fn allocate_photons(
+    total: u32,
+    sources: &[PhotonSourceId],
+    overrides: &[(PhotonSourceId, u32)],
+) -> Result<Vec<u32>, String> {
+    if total == 0 || sources.is_empty() {
+        return if overrides.is_empty() { Ok(Vec::new()) }
+               else { Err("photon weights require an enabled map with active sources and a positive budget".into()) };
+    }
+
+    let source_count = sources.len() as u32;
+    if overrides.is_empty() {
+        // Preserve the existing split, including its minimum of one photon
+        // per source when the requested budget is smaller than the list.
+        let total = total.max(source_count);
+        return Ok((0..source_count)
+            .map(|slot| total / source_count + u32::from(slot < total % source_count))
+            .collect());
+    }
+    if total < source_count {
+        return Err("weighted allocation needs at least one photon per active source".into());
+    }
+    let mut weights = vec![None; sources.len()];
+    for &(source, weight) in overrides {
+        let slot = sources.iter().position(|&candidate| candidate == source)
+            .ok_or_else(|| format!("photon weight specified for inactive source '{source}'"))?;
+        if weight == 0 {
+            return Err(format!("photon weight for '{source}' must be positive"));
+        }
+        if weights[slot].replace(weight).is_some() {
+            return Err(format!("multiple photon weights for source '{source}'"));
+        }
+    }
+
+    // Reserve one photon per source, then distribute whole shares and give
+    // the remaining photons to the largest fractional shares in source order.
+    let available = u64::from(total - source_count);
+    let sum: u64 = weights.iter().map(|weight| u64::from(weight.unwrap_or(1))).sum();
+    let mut counts = Vec::with_capacity(sources.len());
+    let mut remainders = Vec::with_capacity(sources.len());
+    for (slot, weight) in weights.into_iter().enumerate() {
+        let share = available * u64::from(weight.unwrap_or(1));
+        counts.push(1 + (share / sum) as u32);
+        remainders.push((slot, share % sum));
+    }
+    let left = total - counts.iter().sum::<u32>();
+    remainders.sort_by_key(|&(slot, fraction)| (std::cmp::Reverse(fraction), slot));
+    for (slot, _) in remainders.into_iter().take(left as usize) {
+        counts[slot] += 1;
+    }
+    Ok(counts)
 }
 
 pub struct SceneData {
@@ -52,14 +105,18 @@ impl SceneData {
     /// Rebuild with optional photon-power clipping. Disable clipping for a
     /// high-variance reference estimate of caustic energy.
     pub fn rebuild_caustics_with_power_clamp(&mut self, clamp_power: bool) {
-        self.rebuild_caustics_with_power_clamp_and_seed(clamp_power, 0);
+        self.rebuild_caustics_with_power_clamp_and_seed(clamp_power, 0, &[])
+            .expect("default photon allocation is valid");
     }
 
     /// Rebuild maps with an explicit random seed for convergence studies.
-    pub fn rebuild_caustics_with_power_clamp_and_seed(&mut self, clamp_power: bool, seed: u64) {
+    pub fn rebuild_caustics_with_power_clamp_and_seed(
+        &mut self, clamp_power: bool, seed: u64, weights: &[(PhotonSourceId, u32)],
+    ) -> Result<Vec<(PhotonSourceId, u32)>, String> {
         if !self.enable_caustics {
             self.photon_map = None;
-            return;
+            return if weights.is_empty() { Ok(Vec::new()) }
+                   else { Err("photon weights require caustics to be enabled in the scene".into()) };
         }
         let r   = self.caustic_gather_radius;
         let n   = self.caustic_num_photons;
@@ -72,28 +129,21 @@ impl SceneData {
             _ => None,
         };
         let env = self.background.env();
-        let source_count = usize::from(sun.is_some())
-            + usize::from(env.is_some())
-            + self.caustic_quads.len();
-        if n == 0 || source_count == 0 {
+        let sources: Vec<_> = sun.iter().map(|_| PhotonSourceId::Sun)
+            .chain(env.iter().map(|_| PhotonSourceId::Environment))
+            .chain(self.caustic_quads.iter().map(|quad| PhotonSourceId::AreaLight(quad.source_index)))
+            .collect();
+        let counts = allocate_photons(n, &sources, weights)?;
+        if counts.is_empty() {
             self.photon_map = None;
-            return;
+            return Ok(Vec::new());
         }
 
-        // `num_photons` is the total scene budget. Split it evenly between
-        // active emitters so adding lights does not multiply map-build cost.
         // Each source's photon power is normalized by its own allocated count.
-        let budget = n.max(source_count as u32);
-        let base_count = budget / source_count as u32;
-        let remainder = budget % source_count as u32;
-        let mut source_slot = 0u32;
-        let mut source_budget = || {
-            let count = base_count + u32::from(source_slot < remainder);
-            source_slot += 1;
-            count
-        };
+        let mut budgets = counts.iter().copied();
+        let mut source_budget = || budgets.next().expect("one budget per source");
 
-        let mut maps = Vec::with_capacity(source_count);
+        let mut maps = Vec::with_capacity(sources.len());
         if let Some((sun_dir, sun_irradiance)) = sun {
             maps.push(PhotonMap::build_seeded(
                 world.as_ref(), sun_dir, sun_irradiance, source_budget(), r, clamp_power, seed,
@@ -111,12 +161,38 @@ impl SceneData {
             ));
         }
         self.photon_map = Some(Arc::new(PhotonMaps::new(maps)));
+        Ok(sources.into_iter().zip(counts).collect())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photon_allocation_preserves_total_and_gives_each_source_support() {
+        let env = PhotonSourceId::Environment;
+        let key = PhotonSourceId::AreaLight(0);
+        let fill = PhotonSourceId::AreaLight(1);
+        let sources = [env, key, fill];
+        assert_eq!(allocate_photons(8, &sources, &[]).unwrap(), vec![3, 3, 2]);
+        assert_eq!(allocate_photons(15, &sources, &[(env, 4), (key, 3)]).unwrap(), vec![7, 6, 2]);
+        assert_eq!(allocate_photons(3, &sources, &[(env, u32::MAX)]).unwrap(), vec![1, 1, 1]);
+        let counts = allocate_photons(u32::MAX, &sources, &[(env, u32::MAX), (key, u32::MAX)]).unwrap();
+        assert_eq!(counts.iter().sum::<u32>(), u32::MAX);
+        assert!(counts.iter().all(|&count| count > 0));
+    }
+
+    #[test]
+    fn photon_allocation_rejects_invalid_weights() {
+        let env = PhotonSourceId::Environment;
+        let key = PhotonSourceId::AreaLight(0);
+        let sources = [env, key];
+        assert!(allocate_photons(100, &sources, &[(env, 0)]).is_err());
+        assert!(allocate_photons(100, &sources, &[(env, 1), (env, 2)]).is_err());
+        assert!(allocate_photons(100, &sources, &[(PhotonSourceId::Sun, 2)]).is_err());
+        assert!(allocate_photons(1, &sources, &[(env, 1)]).is_err());
+    }
 
     #[test]
     fn solar_disc_power_is_radiance_integrated_over_its_solid_angle() {

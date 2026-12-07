@@ -171,6 +171,22 @@ OIDN-denoised anyway, and the photon pass remains single-wavelength.
   the mean caustic luminance just below the gem by about 0.5% for this seed.
   The broad caustic pattern persists across seeds. The isolated spot behaves
   like a rare, high-power deposit spread by the gather kernel.
+- **Photon allocation by source.** The default split is even. With
+  `--caustic-weights`, each active source receives at least one photon and
+  the total is preserved. In the same round brilliant scene
+  at 512×512 and 64 spp with photon power clamping, a three-seed pilot found
+  that the environment dominated the absolute variation in the floor pass.
+  On three fresh seeds, allocating about 4M of 8M photons to the environment
+  and 1M to each softbox lowered the floor crop's RMS standard deviation
+  across seeds by 31%, with a 0.5% change in mean mapped luminance. A split
+  based on each source's pilot variation lowered it by 35%; 16M photons with
+  an even split lowered it by 28%. The 4M split preserved mean softbox
+  caustic luminance in that crop to within 1%, while increasing the softboxes'
+  own variation by 18%. In one 1080×1080 pair using the final preset, the
+  4M split reduced the isolated green spot's excess by 60% and took 50.0 s
+  versus 44.3 s with an even split, including map construction and before
+  denoising. Use the weighted split selectively for scenes where the
+  environment dominates the visible caustic noise.
 
 ## Fireflies and clamping
 

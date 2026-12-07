@@ -54,6 +54,21 @@ impl std::fmt::Display for PhotonSourceId {
     }
 }
 
+impl std::str::FromStr for PhotonSourceId {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "env" | "environment" => Ok(Self::Environment),
+            "sun" => Ok(Self::Sun),
+            s if s.starts_with("area:") => s[5..].parse()
+                .map(Self::AreaLight)
+                .map_err(|_| format!("invalid area source '{value}', expected area:N")),
+            _ => Err(format!("unknown caustic source '{value}', use env, sun, or area:N")),
+        }
+    }
+}
+
 /// Balanced-kd-tree caustic photon map with surface-normal hemisphere filtering.
 ///
 /// Photons are emitted from a light source and stored only when they reach a

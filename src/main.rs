@@ -161,6 +161,7 @@ pub(crate) struct RenderArgs {
     pub(crate) no_photon_map:    bool,
     pub(crate) caustic_source:   Option<PhotonSourceId>,
     pub(crate) caustic_num_photons: Option<u32>,
+    pub(crate) caustic_weights: Vec<(PhotonSourceId, u32)>,
     pub(crate) caustic_gather_radius: Option<f32>,
     pub(crate) photon_seed:      u64,
     pub(crate) caustic_probe_grid: Option<CausticProbeGrid>,
@@ -207,6 +208,7 @@ impl Default for RenderArgs {
             no_photon_map:   false,
             caustic_source:  None,
             caustic_num_photons: None,
+            caustic_weights: Vec::new(),
             caustic_gather_radius: None,
             photon_seed:     0,
             caustic_probe_grid: None,
@@ -291,6 +293,7 @@ fn print_help() {
     println!("  --no-photon-clamp                      photon_clamp = false  (unclamped, high-variance caustics)");
     println!("  --caustic-source <source>              use only env, sun, or area:N photons; scene lighting stays intact");
     println!("  --caustic-photons <n>                  Override total photon budget for convergence studies");
+    println!("  --caustic-weights <source=w,...>        Weight the photon budget by source, e.g. env=4,area:0=2 (default weight 1)");
     println!("  --caustic-radius <r>                   Override gather radius for convergence studies");
     println!("  --photon-seed <n>                      Seed photon emission independently of camera sampling");
     println!("  --caustic-probe-grid <xmin> <xmax> <zmin> <zmax> <y> <step> <csv>  Write source irradiance on a horizontal receiver grid; probe-only mode");
@@ -353,6 +356,17 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--no-photon-clamp" => r.photon_clamp = false,
             "--caustic-photons" => r.caustic_num_photons = Some(val!().parse::<u32>()
                 .map_err(|e| format!("--caustic-photons: {e}"))?),
+            "--caustic-weights" => {
+                r.caustic_weights = val!().split(',').map(|entry| {
+                    let (source, weight) = entry.split_once('=')
+                        .ok_or_else(|| format!("--caustic-weights: expected source=weight, got '{entry}'"))?;
+                    let source = source.trim().parse::<PhotonSourceId>()
+                        .map_err(|e| format!("--caustic-weights: {e}"))?;
+                    let weight = weight.trim().parse::<u32>().ok().filter(|&w| w > 0)
+                        .ok_or_else(|| format!("--caustic-weights: weight for '{source}' must be a positive integer"))?;
+                    Ok((source, weight))
+                }).collect::<Result<_, String>>()?;
+            }
             "--caustic-radius" => {
                 let radius = val!().parse::<f32>().map_err(|e| format!("--caustic-radius: {e}"))?;
                 if !radius.is_finite() || radius <= 0.0 {
@@ -385,19 +399,8 @@ fn parse_render_args() -> Result<RenderArgs, String> {
                 }
                 r.caustic_probe_grid = Some(CausticProbeGrid { xmin, xmax, zmin, zmax, y, spacing, output });
             }
-            "--caustic-source" => {
-                let value = val!();
-                r.caustic_source = Some(match value.as_str() {
-                    "env" | "environment" => PhotonSourceId::Environment,
-                    "sun" => PhotonSourceId::Sun,
-                    s if s.starts_with("area:") => {
-                        let index = s[5..].parse::<usize>()
-                            .map_err(|e| format!("--caustic-source '{s}': expected area:N ({e})"))?;
-                        PhotonSourceId::AreaLight(index)
-                    }
-                    _ => return Err(format!("Unknown caustic source '{value}': use env, sun, or area:N")),
-                });
-            }
+            "--caustic-source" => r.caustic_source = Some(val!().parse::<PhotonSourceId>()
+                .map_err(|e| format!("--caustic-source: {e}"))?),
             "--animate"       => r.animate = true,
             "--spectral-bundles" => r.spectral_bundles = val!().parse::<u32>()
                 .map_err(|e| format!("--spectral-bundles: {e}"))?.clamp(1, 8),
@@ -473,6 +476,10 @@ fn write_caustic_probe_grid(
 }
 
 fn run_render(args: RenderArgs) {
+    if args.no_photon_map && !args.caustic_weights.is_empty() {
+        eprintln!("Error: --caustic-weights requires photon mapping");
+        std::process::exit(1);
+    }
     if let Some(path) = &args.caustic_pfm {
         if args.animate || args.caustic_probe_grid.is_some() {
             eprintln!("Error: --caustic-pfm requires a still image render");
@@ -495,8 +502,18 @@ fn run_render(args: RenderArgs) {
     if let Some(r) = args.caustic_gather_radius { scene.caustic_gather_radius = r; }
     let photon_map_build_time = if !args.no_photon_map {
         let build_start = Instant::now();
-        scene.rebuild_caustics_with_power_clamp_and_seed(args.photon_clamp, args.photon_seed);
-        build_start.elapsed()
+        let budgets = scene.rebuild_caustics_with_power_clamp_and_seed(
+            args.photon_clamp, args.photon_seed, &args.caustic_weights,
+        ).unwrap_or_else(|e| {
+            eprintln!("Error: --caustic-weights: {e}");
+            std::process::exit(1);
+        });
+        let elapsed = build_start.elapsed();
+        if !args.caustic_weights.is_empty() {
+            let labels: Vec<_> = budgets.iter().map(|(source, count)| format!("{source}={count}")).collect();
+            println!("Photon allocation: {}", labels.join(", "));
+        }
+        elapsed
     } else {
         Duration::ZERO
     };

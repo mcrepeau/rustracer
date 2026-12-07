@@ -134,7 +134,7 @@ samples. Increase `num_photons` for a less noisy caustic estimate or increase
 `gather_radius` for a smoother, blurrier estimate.
 `num_photons` is the total budget across active photon emitters: the physical
 sun, environment map, and every configured `[[lights]]` quad contribute their
-own map, with the budget divided evenly between them. Adding emitters therefore
+own map, with the budget divided evenly by default. Adding emitters therefore
 does not multiply the photon-build count, but each source receives fewer
 photons and may need a larger total budget for a similarly smooth estimate.
 Photon power clamping is enabled by default to limit rare extreme deposits; set
@@ -150,6 +150,14 @@ emitters remain in the ordinary path-traced lighting and caustic fallback, so
 compare each selected-source render with an otherwise identical `--no-photon-map`
 render to see the selected map's net effect. All variants should use the same
 seed and settings.
+
+Use `--caustic-weights env=4` to allocate about four times as many photons to the
+environment as to each other active source at the same total budget. Weights
+are positive integers and unspecified sources get weight 1. Use source
+names like `env`, `sun`, and `area:N`, for example
+`--caustic-weights env=4,area:0=2`. The renderer prints the resulting counts
+and normalizes each map by its own emitted count. Compare a few photon seeds
+when tuning a scene with an uneven mix of light sources.
 
 For linear convergence checks, `--linear-pfm path.pfm` also saves normalized
 linear RGB radiance before optics, denoising, and tone mapping. `--caustic-photons`
