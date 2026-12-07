@@ -10,15 +10,17 @@ use rayon::prelude::*;
 /// geometry boundaries, producing sharper results especially at low spp.
 /// Pass empty slices to fall back to colour-only denoising.
 ///
-/// Returns `None` if OIDN reports an error.
+/// Returns the filter or device error if OIDN fails.
 pub fn denoise_rgb(
     width:  u32,
     height: u32,
     color:  Vec<f32>,
     albedo: Vec<f32>,
     normal: Vec<f32>,
-) -> Option<Vec<Color>> {
+) -> Result<Vec<Color>, String> {
     let device = oidn::Device::new();
+    let check_device = || device.get_error().map_err(|(error, message)| format!("{error:?}: {message}"));
+    check_device()?;
     let mut output = vec![0.0f32; color.len()];
     let mut filter = oidn::RayTracing::new(&device);
     filter
@@ -27,8 +29,10 @@ pub fn denoise_rgb(
     if !albedo.is_empty() && !normal.is_empty() {
         filter.albedo_normal(&albedo, &normal);
     }
-    filter.filter(&color, &mut output).ok()?;
-    Some(
+    let result = filter.filter(&color, &mut output);
+    check_device()?;
+    result.map_err(|error| format!("{error:?}"))?;
+    Ok(
         output
             .chunks_exact(3)
             .map(|c| Color::new(c[0], c[1], c[2]))
@@ -92,6 +96,12 @@ pub(crate) fn blend_gem_surroundings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denoise_reports_invalid_image_dimensions() {
+        let error = denoise_rgb(2, 2, vec![0.0; 3], Vec::new(), Vec::new()).unwrap_err();
+        assert!(error.contains("InvalidImageDimensions"), "{error}");
+    }
 
     #[test]
     fn regional_blend_feathers_from_the_padded_mask() {

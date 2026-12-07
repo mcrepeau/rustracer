@@ -117,6 +117,10 @@ parentheses): `--firefly` (`firefly_clamp`),
 Recommended workflow: render once with `--preset reference`, iterate with `--preset preview`, ship with
 `--preset final`, and check the result with `render_qa.py` (see Tools below).
 
+Headless rendering exits with status 1 if OIDN fails or a requested output
+cannot be written. An animation stops on the first failed frame and keeps any
+frames it has already saved.
+
 ### Firefly control
 
 Specular highlights and caustic paths occasionally produce a single sample far brighter than the

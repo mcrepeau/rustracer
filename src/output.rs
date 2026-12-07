@@ -129,8 +129,8 @@ pub fn save_png(
     tm:            ToneMapper,
     spp_label:     Option<u32>,
     output_path:   Option<&str>,
-) {
-    if samples == 0 { return; }
+) -> Result<(), String> {
+    if samples == 0 { return Ok(()); }
     let path = if let Some(p) = output_path {
         p.to_string()
     } else {
@@ -144,10 +144,16 @@ pub fn save_png(
         let [r, g, b] = tone_map(accumulator[i], exposure / n as f32, tm);
         Rgb([r, g, b])
     });
-    match img.save(&path) {
-        Ok(_)  => println!("Saved {path}"),
-        Err(e) => eprintln!("Save failed: {e}"),
-    }
+    let write_image = || -> image::ImageResult<()> {
+        let format = image::ImageFormat::from_path(&path)?;
+        let mut writer = BufWriter::new(std::fs::File::create(&path)?);
+        img.write_to(&mut writer, format)?;
+        writer.flush()?;
+        Ok(())
+    };
+    write_image().map_err(|e| format!("Failed to save image '{path}': {e}"))?;
+    println!("Saved {path}");
+    Ok(())
 }
 
 /// Save linear, per-pixel RGB radiance as a little-endian PFM image.

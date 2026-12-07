@@ -492,39 +492,28 @@ fn write_caustic_probe_grid(
     Ok((valid_points, rows))
 }
 
-fn run_render(args: RenderArgs) {
+fn run_render(args: RenderArgs) -> Result<(), String> {
     if args.no_photon_map && args.caustic_weights.is_some() {
-        eprintln!("Error: --caustic-weights requires photon mapping");
-        std::process::exit(1);
+        return Err("--caustic-weights requires photon mapping".into());
     }
     if let Some(path) = &args.caustic_pfm {
         if args.animate || args.caustic_probe_grid.is_some() {
-            eprintln!("Error: --caustic-pfm requires a still image render");
-            std::process::exit(1);
+            return Err("--caustic-pfm requires a still image render".into());
         }
         if args.linear_pfm.as_ref() == Some(path) || args.output.as_ref() == Some(path) {
-            eprintln!("Error: --caustic-pfm requires a separate output path");
-            std::process::exit(1);
+            return Err("--caustic-pfm requires a separate output path".into());
         }
     }
-    let mut scene = match scene_file::load_with(&args.scene, args.spin) {
-        Ok(s)  => s,
-        Err(e) => {
-            eprintln!("Failed to load '{}': {e}", args.scene);
-            eprintln!("Scenes are .toml files now - e.g. --scene scenes/scene.toml");
-            std::process::exit(1);
-        }
-    };
+    let mut scene = scene_file::load_with(&args.scene, args.spin).map_err(|e| {
+        format!("Failed to load '{}': {e}\nScenes are .toml files - e.g. --scene scenes/scene.toml", args.scene)
+    })?;
     if let Some(n) = args.caustic_num_photons { scene.caustic_num_photons = n; }
     if let Some(r) = args.caustic_gather_radius { scene.caustic_gather_radius = r; }
     let photon_map_build_time = if !args.no_photon_map {
         let build_start = Instant::now();
         let budgets = scene.rebuild_caustics_with_power_clamp_and_seed(
             args.photon_clamp, args.photon_seed, args.caustic_weights.as_deref(),
-        ).unwrap_or_else(|e| {
-            eprintln!("Error allocating caustic photons: {e}");
-            std::process::exit(1);
-        });
+        ).map_err(|e| format!("Failed to allocate caustic photons: {e}"))?;
         let elapsed = build_start.elapsed();
         if !budgets.is_empty() && (args.caustic_weights.is_some() || !scene.caustic_weights.is_empty()) {
             let labels: Vec<_> = budgets.iter().map(|(source, count)| format!("{source}={count}")).collect();
@@ -535,32 +524,21 @@ fn run_render(args: RenderArgs) {
         Duration::ZERO
     };
     if let Some(source) = args.caustic_source {
-        let Some(maps) = scene.photon_map.as_mut().and_then(std::sync::Arc::get_mut) else {
-            eprintln!("Error: --caustic-source requires an enabled photon map");
-            std::process::exit(1);
-        };
+        let maps = scene.photon_map.as_mut().and_then(std::sync::Arc::get_mut)
+            .ok_or("--caustic-source requires an enabled photon map")?;
         if !maps.select_only(source) {
-            eprintln!("Error: requested caustic source {source:?} is not active in this scene");
-            eprintln!("Active sources: {:?}", maps.sources().collect::<Vec<_>>());
-            std::process::exit(1);
+            return Err(format!("Requested caustic source {source:?} is not active in this scene\nActive sources: {:?}",
+                maps.sources().collect::<Vec<_>>()));
         }
         println!("Photon source: {source:?} only (all scene lighting retained)");
     }
     if let Some(grid) = &args.caustic_probe_grid {
-        let Some(photon_maps) = scene.photon_map.as_deref() else {
-            eprintln!("Error: --caustic-probe-grid requires an enabled photon map");
-            std::process::exit(1);
-        };
-        match write_caustic_probe_grid(&scene, photon_maps, grid) {
-            Ok((points, rows)) => {
-                println!("Wrote {rows} source irradiance samples at {points} receiver points to {}", grid.output);
-            }
-            Err(e) => {
-                eprintln!("Caustic probe failed: {e}");
-                std::process::exit(1);
-            }
-        }
-        return;
+        let photon_maps = scene.photon_map.as_deref()
+            .ok_or("--caustic-probe-grid requires an enabled photon map")?;
+        let (points, rows) = write_caustic_probe_grid(&scene, photon_maps, grid)
+            .map_err(|e| format!("Caustic probe failed: {e}"))?;
+        println!("Wrote {rows} source irradiance samples at {points} receiver points to {}", grid.output);
+        return Ok(());
     }
     if let Some(a) = args.aperture   { scene.cam_init.aperture = a; }
     if let Some(f) = args.focus_dist { scene.cam_init.focus_dist = f; }
@@ -574,18 +552,17 @@ fn run_render(args: RenderArgs) {
     // Scene animations are opt-in so ordinary still renders use the authored
     // camera. --frames only limits an animation explicitly enabled by --animate.
     if args.frames.is_some() && !args.animate {
-        eprintln!("Error: --frames requires --animate");
-        std::process::exit(1);
+        return Err("--frames requires --animate".into());
     }
     let scene_animation = scene.animation.take();
     if args.animate && scene_animation.is_none() {
-        eprintln!("Error: --animate requires a scene with an [animation] block");
-        std::process::exit(1);
+        return Err("--animate requires a scene with an [animation] block".into());
     }
     let animation = if args.animate { scene_animation } else { None };
     let scene_frames = animation.as_ref().map_or(1u32, |a| a.total_frames().max(1));
     let total_frames = args.frames.map_or(scene_frames, |n| n.min(scene_frames).max(1));
     let is_anim = args.animate && animation.is_some();
+    let animation_output = is_anim.then(|| args.output.as_deref().unwrap_or("."));
     #[cfg(feature = "denoise")]
     let gem_sampling = args.gem_sampling.filter(|_| {
         !args.adaptive && !is_anim && scene.cam_init.aperture == 0.0
@@ -594,19 +571,17 @@ fn run_render(args: RenderArgs) {
     #[cfg(not(feature = "denoise"))]
     let gem_sampling: Option<GemSampling> = None;
     if args.linear_pfm.is_some() && is_anim {
-        eprintln!("Error: --linear-pfm currently supports still renders only");
-        std::process::exit(1);
+        return Err("--linear-pfm currently supports still renders only".into());
     }
 
     // ── One-time header ───────────────────────────────────────────────────────
     let tm_name = if args.tonemapper == ToneMapper::AgX { "AgX" } else { "ACES" };
     println!("Scene:      {}", scene.name);
     println!("Resolution: {}×{}", args.width, args.height);
-    if is_anim {
+    if let Some(out_dir) = animation_output {
         let a = animation.as_ref().unwrap();
         println!("Animation:  {} frames  ·  {:.0} fps  ·  {:.1}s",
                  total_frames, a.fps, a.duration);
-        let out_dir = args.output.as_deref().unwrap_or(".");
         println!("Output dir: {out_dir}");
     }
     if args.adaptive {
@@ -652,9 +627,9 @@ fn run_render(args: RenderArgs) {
 
     // Animation frames are written into the output dir - make sure it exists
     // (save_png does not create directories).
-    if is_anim {
-        let out_dir = args.output.as_deref().unwrap_or(".");
-        let _ = std::fs::create_dir_all(out_dir);
+    if let Some(out_dir) = animation_output {
+        std::fs::create_dir_all(out_dir)
+            .map_err(|e| format!("Failed to create animation output directory '{out_dir}': {e}"))?;
     }
 
     for frame_idx in 0..total_frames {
@@ -790,98 +765,68 @@ fn run_render(args: RenderArgs) {
             println!();
         }
 
-        // ── Save (OIDN or raw) ────────────────────────────────────────────────
+        // ── Frame output ───────────────────────────────────────────────────
         // Preserve pre-optics, pre-tonemapping radiance for quantitative image
         // comparisons. Adaptive pixels are divided by their own sample counts.
         let raw: Vec<Color> = accumulator.iter().zip(&pixel_samples)
             .map(|(&color, &count)| color / count.max(1) as f32)
             .collect();
         if let Some(path) = &args.linear_pfm {
-            match save_pfm(path, &raw, args.width, args.height) {
-                Ok(()) => println!("Saved linear radiance {path}"),
-                Err(e) => eprintln!("Failed to save linear radiance '{path}': {e}"),
-            }
+            save_pfm(path, &raw, args.width, args.height)
+                .map_err(|e| format!("Failed to save linear radiance '{path}': {e}"))?;
+            println!("Saved linear radiance {path}");
         }
         if let (Some(path), Some((mut caustics, _))) = (&args.caustic_pfm, caustic_buffers.take()) {
             for (caustic, &count) in caustics.iter_mut().zip(&pixel_samples) {
                 *caustic /= count.max(1) as f32;
             }
-            match save_pfm(path, &caustics, args.width, args.height) {
-                Ok(()) => println!("Saved mapped caustics {path}"),
-                Err(e) => {
-                    eprintln!("Failed to save mapped caustics '{path}': {e}");
-                    std::process::exit(1);
-                }
-            }
+            save_pfm(path, &caustics, args.width, args.height)
+                .map_err(|e| format!("Failed to save mapped caustics '{path}': {e}"))?;
+            println!("Saved mapped caustics {path}");
         }
 
-        #[allow(unused_mut)]
-        let mut saved = false;
-
         #[cfg(feature = "denoise")]
-        if let Some(blend) = args.denoise {
+        let frame = if let Some(blend) = args.denoise {
             let color: Vec<f32> = raw.iter().flat_map(|c| [c.x, c.y, c.z]).collect();
             print!("  Denoising with OIDN…  ");
             let _ = std::io::Write::flush(&mut std::io::stdout());
             let (alb, nrm) = render_aux_pass(args.width, args.height, &camera,
                                              scene.world.as_ref(), &scene.background);
-            match denoise::denoise_rgb(args.width, args.height, color, alb, nrm) {
-                Some(mut denoised) => {
-                    let regional = gem_budget.as_ref().and_then(|(budget, mask)| {
-                        budget.surroundings_denoise.map(|strength| (strength, mask))
-                    });
-                    if let Some((surroundings, mask)) = regional {
-                        denoise::blend_gem_surroundings(
-                            &mut denoised, &raw, mask, args.width as usize, blend, surroundings,
-                        );
-                    } else if blend < 1.0 {
-                        for (den, &raw) in denoised.iter_mut().zip(&raw) {
-                            *den = *den * blend + raw * (1.0 - blend);
-                        }
-                    }
-                    let path = if is_anim {
-                        let out_dir = args.output.as_deref().unwrap_or(".");
-                        format!("{out_dir}/{slug}_{frame_idx:04}.png")
-                    } else {
-                        args.output.clone().unwrap_or_else(|| {
-                            format!("render_{}_{:04}spp.png", slug, actual_spp)
-                        })
-                    };
-                    // output is already per-pixel-normalized; samples=1 so save_png
-                    // applies exposure directly without a second division
-                    let output = apply_optics(&denoised, args.width, args.height, args.vignette, args.distortion);
-                    save_png(&output, 1, None, scene.name,
-                             args.width, args.height, args.exposure, args.tonemapper,
-                             Some(actual_spp), Some(&path));
+            let mut denoised = denoise::denoise_rgb(args.width, args.height, color, alb, nrm)
+                .map_err(|e| format!("OIDN denoising failed: {e}"))?;
+            let regional = gem_budget.as_ref().and_then(|(budget, mask)| {
+                budget.surroundings_denoise.map(|strength| (strength, mask))
+            });
+            if let Some((surroundings, mask)) = regional {
+                denoise::blend_gem_surroundings(
+                    &mut denoised, &raw, mask, args.width as usize, blend, surroundings,
+                );
+            } else if blend < 1.0 {
+                for (den, &raw) in denoised.iter_mut().zip(&raw) {
+                    *den = *den * blend + raw * (1.0 - blend);
                 }
-                None => eprintln!("OIDN denoising failed."),
             }
-            saved = true;
-        }
+            denoised
+        } else {
+            raw
+        };
+        #[cfg(not(feature = "denoise"))]
+        let frame = raw;
 
-        if !saved {
-            let out_path: Option<String> = if is_anim {
-                let out_dir = args.output.as_deref().unwrap_or(".");
-                Some(format!("{out_dir}/{slug}_{frame_idx:04}.png"))
-            } else {
-                args.output.clone()
-            };
-            // Normalize to per-sample radiance, apply lens optics in linear light,
-            // then save with samples=1 so save_png does not divide again.
-            let raw = apply_optics(&raw, args.width, args.height, args.vignette, args.distortion);
-            save_png(&raw, 1, None, scene.name,
-                     args.width, args.height, args.exposure, args.tonemapper,
-                     Some(actual_spp), out_path.as_deref());
-        }
+        // Both paths use per-pixel-normalized radiance, so save with samples=1.
+        let frame = apply_optics(&frame, args.width, args.height, args.vignette, args.distortion);
+        let frame_path = animation_output.map(|out_dir| format!("{out_dir}/{slug}_{frame_idx:04}.png"));
+        save_png(&frame, 1, None, scene.name, args.width, args.height, args.exposure,
+                 args.tonemapper, Some(actual_spp), frame_path.as_deref().or(args.output.as_deref()))?;
     }
 
-    if is_anim {
-        let out_dir = args.output.as_deref().unwrap_or(".");
+    if let Some(out_dir) = animation_output {
         println!("\nAll frames saved to {out_dir}/");
         println!("Assemble with ffmpeg:");
         let fps = animation.as_ref().map_or(24.0, |a| a.fps);
         println!("  ffmpeg -r {fps:.0} -i \"{out_dir}/{slug}_%04d.png\" -c:v libx264 -pix_fmt yuv420p output.mp4");
     }
+    Ok(())
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
@@ -1058,7 +1003,7 @@ fn spawn_denoiser(
     let ep_ref  = Arc::clone(denoise_epoch);
     running.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
-        if let Some(result) = denoise::denoise_rgb(win_w, win_h, input, alb, nrm) {
+        if let Ok(result) = denoise::denoise_rgb(win_w, win_h, input, alb, nrm) {
             if ep_ref.load(Ordering::Relaxed) == epoch {
                 *dst.lock().unwrap() = result;
             }
@@ -1078,9 +1023,9 @@ fn main() {
         Some("--bench")  => { run_bench(); return; }
         Some("--help") | Some("-h") => { print_help(); return; }
         Some("--render") => {
-            match parse_render_args() {
-                Ok(args) => run_render(args),
-                Err(e)   => { eprintln!("Error: {e}"); std::process::exit(1); }
+            if let Err(e) = parse_render_args().and_then(run_render) {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
             }
             return;
         }
@@ -1251,7 +1196,7 @@ fn main() {
                                 }
                                 VirtualKeyCode::P => {
                                     #[cfg(feature = "denoise")]
-                                    {
+                                    let result = {
                                         let denoised_guard = denoised.lock().unwrap();
                                         if oidn_on && denoised_guard.len() == (win_w * win_h) as usize {
                                             let sc = 1.0 / samples.max(1) as f32;
@@ -1259,17 +1204,20 @@ fn main() {
                                                 .map(|(acc, den)| *den * denoise_blend + *acc * sc * (1.0 - denoise_blend))
                                                 .collect();
                                             let blended = apply_optics(&blended, win_w, win_h, vignette, distortion);
-                                            save_png(&blended, 1, None, scene.name, win_w, win_h, exposure, tonemapper, Some(samples), None);
+                                            save_png(&blended, 1, None, scene.name, win_w, win_h, exposure, tonemapper, Some(samples), None)
                                         } else {
                                             let ps = Some(pixel_samples.as_slice());
                                             let acc2 = apply_optics(&accumulator, win_w, win_h, vignette, distortion);
-                                            save_png(&acc2, samples, ps, scene.name, win_w, win_h, exposure, tonemapper, None, None);
+                                            save_png(&acc2, samples, ps, scene.name, win_w, win_h, exposure, tonemapper, None, None)
                                         }
-                                    }
+                                    };
                                     #[cfg(not(feature = "denoise"))]
-                                    {
+                                    let result = {
                                         let ps = Some(pixel_samples.as_slice());
-                                        save_png(&accumulator, samples, ps, scene.name, win_w, win_h, exposure, tonemapper, None, None);
+                                        save_png(&accumulator, samples, ps, scene.name, win_w, win_h, exposure, tonemapper, None, None)
+                                    };
+                                    if let Err(e) = result {
+                                        eprintln!("Error: {e}");
                                     }
                                 }
                                 VirtualKeyCode::L => {
