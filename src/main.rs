@@ -281,7 +281,7 @@ fn print_help() {
     println!("  --exposure <f>       Exposure multiplier     (default: 1.0)");
     println!("  --tonemapper <name>  agx or aces             (default: agx)");
     println!("  --adaptive           Adaptive sampling: run until convergence target is reached");
-    println!("  --convergence <pct> / --min-samples <n>  Set adaptive sampling target and minimum SPP");
+    println!("  --convergence <pct> / --min-samples <n>  Set adaptive target and minimum valid SPP (at least 4)");
     #[cfg(feature = "denoise")]
     println!("  --denoise [strength] Run OIDN after render; optional strength in [0.0, 1.0] (default: 1.0)");
     println!("  --spectral-bundles <k>  Wavelengths per dispersive path (1-8, default: 1)");
@@ -632,7 +632,8 @@ fn run_render(args: RenderArgs) {
 
     let adaptive        = args.adaptive;
     let convergence_pct = args.convergence_pct;
-    let min_samples     = args.min_samples;
+    // The first four progressive samples cover the four pixel quadrants.
+    let min_samples     = args.min_samples.max(4);
 
     // Animation frames are written into the output dir - make sure it exists
     // (save_png does not create directories).
@@ -700,10 +701,10 @@ fn run_render(args: RenderArgs) {
             s += 1;
 
             if adaptive && s >= min_samples {
-                n_converged = mark_converged(&mut adap_conv, &pixel_samples, &var_m2, &accumulator);
+                n_converged = mark_converged(&mut adap_conv, &pixel_samples, &var_m2, &accumulator, min_samples);
             }
 
-            let target_reached = n_converged as f32 >= n_px as f32 * convergence_pct / 100.0;
+            let target_reached = s >= min_samples && n_converged as f32 >= n_px as f32 * convergence_pct / 100.0;
             let print_now = if adaptive {
                 s.is_multiple_of(5) || target_reached
             } else {
@@ -907,6 +908,7 @@ fn mark_converged(
     pixel_samples: &[u32],
     var_m2:    &[Color],
     accumulator:   &[Color],
+    min_samples:   u32,
 ) -> usize {
     adap_conv.par_iter_mut()
         .zip(pixel_samples.par_iter())
@@ -914,19 +916,18 @@ fn mark_converged(
         .zip(accumulator.par_iter())
         .for_each(|(((conv, &n), &m2), &acc)| {
             if *conv { return; }
-            // n == 0 means every sample was dropped as non-finite — leave it
-            // unconverged rather than freezing the pixel as black.
-            if n == 0 { return; }
+            // Dropped non-finite samples cannot satisfy the convergence minimum.
+            if n < min_samples { return; }
             // Per-channel relative standard error: a pixel is converged only when
             // EVERY non-dark channel is below the threshold. Channels with
             // mean < 1e-4 are exempt, so a pixel whose luminance is dark but that
             // has one bright channel (e.g. a saturated caustic) is still tracked.
-            let mean = acc / n.max(1) as f32;
+            let mean = acc / n as f32;
             let mut all_ok = true;
             for c in 0..3 {
                 let m = mean[c];
                 if m < 1e-4 { continue; }
-                let variance = m2[c] / (n - 1).max(1) as f32;
+                let variance = m2[c] / (n - 1) as f32;
                 let std_err  = (variance / n as f32).sqrt();
                 if std_err / m >= ADAPTIVE_THRESHOLD { all_ok = false; break; }
             }
@@ -1447,7 +1448,9 @@ fn main() {
                     samples += 1;
 
                     if adaptive_on && samples >= min_adaptive_samples {
-                        n_converged = mark_converged(&mut adap_conv, &pixel_samples, &var_m2, &accumulator);
+                        n_converged = mark_converged(
+                            &mut adap_conv, &pixel_samples, &var_m2, &accumulator, min_adaptive_samples,
+                        );
                     }
 
                     // Build the aux buffers once per render sequence (first sample),

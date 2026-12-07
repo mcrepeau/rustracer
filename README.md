@@ -301,7 +301,7 @@ Most path tracers work entirely in RGB — red, green, and blue channels. This t
 
 - **QBVH (8-wide Bounding Volume Hierarchy)** — the scene is wrapped in a tree of axis-aligned bounding boxes. Ray traversal tests 8 child nodes simultaneously using AVX2 SIMD instructions, with a 4-wide SSE2/NEON fallback on other hardware. Shadow rays use a faster `any_hit()` variant that exits at the first hit.
 - **Parallelised row rendering** via Rayon — image rows are rendered by separate CPU threads simultaneously
-- **Adaptive sampling** — per-pixel per-channel variance (Welford online algorithm) tracks convergence; converged pixels are skipped in later passes. A hard SPP cap (`--samples` or the scene's `max_samples`) guarantees termination, and non-finite samples are dropped instead of poisoning the accumulator.
+- **Adaptive sampling** — progressive Sobol subpixel samples cover the whole pixel early. Per-channel variance tracks convergence after the minimum number of finite samples (`--min-samples`, at least four). The `--samples` cap or scene `max_samples` still limits every render.
 
 ### Caustics (Photon Mapping)
 

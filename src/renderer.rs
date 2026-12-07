@@ -1045,9 +1045,39 @@ pub fn render_aux_pass(
 
 // ── Tile renderer ─────────────────────────────────────────────────────────────
 
+/// First two Sobol dimensions in Gray-code order. Every power-of-two prefix
+/// covers the pixel, independently of the render's eventual sample count.
+fn sobol_pixel_sample(index: u32) -> (u32, u32) {
+    let gray = index ^ (index >> 1);
+    let mut bits = gray;
+    let mut direction = 1u32 << 31;
+    let mut y = 0;
+    while bits != 0 {
+        if bits & 1 != 0 {
+            y ^= direction;
+        }
+        bits >>= 1;
+        // Direction numbers for the second dimension (polynomial x + 1).
+        direction ^= direction >> 1;
+    }
+    (gray.reverse_bits(), y)
+}
+
+fn adaptive_pixel_jitter((x, y): (u32, u32), pixel: usize, seed: u64) -> (f32, f32) {
+    // A fixed digital shift per pixel preserves the prefix stratification.
+    // SplitMix64's finalizer decorrelates neighbouring pixels and seeds.
+    let mut shift = (pixel as u64)
+        .wrapping_add(seed.wrapping_add(1).wrapping_mul(0x9E3779B97F4A7C15));
+    shift = (shift ^ (shift >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    shift = (shift ^ (shift >> 27)).wrapping_mul(0x94D049BB133111EB);
+    shift ^= shift >> 31;
+    let unit = |bits: u32| ((bits >> 9) as f32 + 0.5) * (1.0 / 8_388_608.0);
+    (unit(x ^ shift as u32), unit(y ^ (shift >> 32) as u32))
+}
+
 /// Render one sample pass into `scratch` in parallel.
-/// `strata` = floor(sqrt(max_samples)); controls the stratified-sampling grid size.
-/// `converged`: optional per-pixel mask — `true` pixels are skipped (scratch written as black).
+/// `strata` controls the fixed-SPP stratified grid.
+/// With a `converged` mask, use progressive subpixel samples and skip converged pixels.
 /// `frame_time`: animation time window [t0, t1) for this frame's motion blur;
 /// `None` keeps the previous behaviour (uniform time over [0, 1)).
 #[allow(clippy::too_many_arguments)]
@@ -1074,6 +1104,7 @@ pub fn render_tiles(
     let h_denom  = height.max(1) as f32;
     let strata2  = strata * strata;
     let strata_f = strata as f32;
+    let adaptive_sample = converged.map(|_| sobol_pixel_sample(sample_idx));
 
     match background {
         Background::Physical { sun_dir, .. } => set_pearl_sun_dir(*sun_dir),
@@ -1105,10 +1136,10 @@ pub fn render_tiles(
 
             let ray_y = height - 1 - row as u32;
 
-            // Stratified pixel sampling: map sample_idx into a strata×strata grid.
-            // A per-pixel cyclic offset (Fibonacci hash) ensures neighboring pixels
-            // visit strata in different orders, avoiding spatial correlation.
-            let (u_jitter, v_jitter) = if strata2 > 0 {
+            let (u_jitter, v_jitter) = if let Some(sample) = adaptive_sample {
+                adaptive_pixel_jitter(sample, i, seed)
+            } else if strata2 > 0 {
+                // Offset the fixed grid order to vary it across neighbouring pixels.
                 let offset = (i as u32).wrapping_mul(0x9E3779B9) % strata2;
                 let s  = (sample_idx + offset) % strata2;
                 let sx = s % strata;
@@ -1157,6 +1188,63 @@ pub fn render_tiles(
     } else {
         scratch.par_chunks_mut(w).enumerate()
             .for_each(|(row, beauty)| render_row(row, beauty, None));
+    }
+}
+
+#[cfg(test)]
+mod adaptive_sampling_tests {
+    use super::*;
+    use crate::material::DiffuseLight;
+    use crate::quad::Quad;
+    use crate::texture::Texture;
+    use crate::{accumulate_sample, mark_converged, FireflyConfig};
+
+    #[test]
+    fn adaptive_prefix_covers_the_two_dimensional_pixel() {
+        for (pixel, seed) in [(0, 0), (17, 7), (100_021, 17)] {
+            for grid in [2u32, 4, 8] {
+                let mut visits = vec![0; (grid * grid) as usize];
+                for index in 0..grid * grid {
+                    let (x, y) = adaptive_pixel_jitter(sobol_pixel_sample(index), pixel, seed);
+                    let col = (x * grid as f32) as usize;
+                    let row = (y * grid as f32) as usize;
+                    visits[row * grid as usize + col] += 1;
+                }
+                assert!(visits.into_iter().all(|count| count == 1));
+            }
+        }
+    }
+
+    #[test]
+    fn adaptive_pixel_does_not_miss_its_bright_half() {
+        let camera = Camera::new(
+            Vec3::default(), Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 1.0, 0.0),
+            40.0, 1.0, 0.0, 1.0, 0,
+        );
+        let bright = Color::new(2.0, 2.0, 2.0);
+        let mut world = HittableList::new();
+        world.add(Quad::new(
+            Vec3::new(-2.0, 0.0, -1.0), Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0),
+            Arc::new(DiffuseLight { emit: Texture::from(bright) }),
+        ));
+        let background = Background::Solid(Color::default());
+        let lights = HittableList::new();
+        let mut scratch = [Color::default()];
+        let mut acc = [Color::default()];
+        let mut variance = [Color::default()];
+        let mut count = [0];
+        let mut converged = [false];
+        let firefly = FireflyConfig { clamp: 0.0, ..FireflyConfig::default() };
+        for i in 0..128 {
+            // The old 64×64 row-major grid sampled only the dark half here.
+            render_tiles(
+                &mut scratch, Some(&converged), i, 64, 1, 1, &camera, &world,
+                &background, &lights, 1.0, None, None, 1, 7, None,
+            );
+            accumulate_sample(&mut acc, &scratch, &mut count, &mut variance, &converged, &firefly, None);
+        }
+        assert_eq!(acc[0].x / count[0] as f32, 1.0);
+        assert_eq!(mark_converged(&mut converged, &count, &variance, &acc, 128), 0);
     }
 }
 

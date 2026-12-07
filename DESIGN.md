@@ -223,6 +223,20 @@ construction and exclude denoising. The `gem-final` preset uses the
   denoising. Use the weighted split selectively for scenes where the
   environment dominates the visible caustic noise.
 
+## Adaptive sampling
+
+Adaptive renders use a digitally shifted 2D Sobol sequence for subpixel
+positions. The first four samples cover the four quadrants, and the sequence
+is independent of the sample cap and converged neighbours. Fixed-SPP renders
+use the jittered grid. The convergence check uses per-channel variance and
+requires `--min-samples` finite samples per pixel, with a minimum of four.
+Rare glints can still evade a variance check when none have been sampled.
+[Sobol sampler background](https://pbr-book.org/4ed/Sampling_and_Reconstruction/Sobol_Samplers)
+
+In the half-lit pixel fixture, the previous adaptive sampler stopped at 128
+spp with a mean of 0. The progressive sampler measured 1.0025 at 401 spp,
+compared with the analytic mean of 1.0.
+
 ## Fireflies and clamping
 
 - The firefly clamp (8x running pixel mean, floor 5.0 linear) suppresses
