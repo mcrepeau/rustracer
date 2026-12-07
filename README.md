@@ -174,9 +174,9 @@ and `--caustic-radius` override the scene's total photon budget and gather radiu
 the camera `--seed` fixed while sweeping photon seeds, and disable clipping with
 `--no-photon-clamp` when measuring convergence (expect more variance).
 
-Use `--caustic-pfm path.pfm` to isolate the mapped caustic contribution in a
-still render. It uses the same camera samples, spectral weights, and per-sample
-firefly scaling as `--linear-pfm`. It includes mapped light seen through the
+Use `--caustic-pfm path.pfm` to isolate the mapped caustic contribution after
+overlap weighting in a still render. It uses the same camera samples,
+spectral weights, and per-sample firefly scaling as `--linear-pfm`. It includes mapped light seen through the
 gem as well as directly on the floor. The file stores linear RGB before
 exposure, lens effects, denoising, and tone mapping. It is black when photon
 mapping is disabled and follows `--caustic-source` when a source is selected.

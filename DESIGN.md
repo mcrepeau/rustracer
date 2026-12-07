@@ -124,18 +124,19 @@ construction and exclude denoising. The `gem-final` preset uses the
   which already includes its own lobe probability compensation. The
   planar-mirror fixture checks incoming irradiance and outgoing diffuse
   radiance separately on a PBR floor.
-- **Overlap handling is a heuristic.** The camera path tracer can encounter
-  some of the same light paths represented by the map. At diffuse vertices,
-  the renderer adds each source's map estimate and records support separately
-  when that source's local gather returns positive energy. Following specular
-  chains can then suppress only matching source contributions from the
-  environment, a particular mapped quad, or the physical sun. The
-  specular-sun NEE and its complementary path MIS weight are gated together.
-  This addresses known double-counting routes, but the
-  binary local-support test and finite stochastic map do not define an exact
-  path-space partition: a missing deposit can disable a path-tracing fallback,
-  and support near the gather boundary can change discontinuously. Treat the
-  combined result as a practical biased estimator, not a proof of unbiasedness.
+- **Caustic overlap.** At each diffuse vertex, blend the map and the
+  camera-traced caustic by source. The old rule added every mapped deposit
+  and restored camera paths in empty gathers, raising the expected energy
+  where deposits were sparse. The new support weight grows linearly to full
+  weight over four deposits. Apply it to each photon's contribution after
+  excluding that photon from the support count. For camera-path suppression,
+  average the same support rule after omitting one uniformly chosen *emission*,
+  including emissions that missed the gather. For a fixed query point and
+  independent emissions, the estimators then have complementary expected
+  mixture weights. The renderer samples one suppression decision per source and uses
+  it for both the specular-sun NEE and the complementary terminal hit.
+  Fixed-radius smoothing and approximate matching of represented camera paths
+  remain sources of bias.
 - **Controls.** Scene `[caustics]` exposes `enabled`, `num_photons`,
   `gather_radius`, and `weights`. More photons reduce sampling noise and can
   support a smaller radius, at greater build time and memory cost. A smaller radius preserves
@@ -222,6 +223,56 @@ construction and exclude denoising. The `gem-final` preset uses the
   versus 44.3 s with an even split, including map construction and before
   denoising. Use the weighted split selectively for scenes where the
   environment dominates the visible caustic noise.
+
+### Caustic validation after the transport fixes (2026-12-07)
+
+A unit-IOR pane over a Lambertian floor gives the same combined radiance as an
+unobstructed quad. It also gives an analytical partition between directions
+that cross the pane and directions that reach the quad directly. The fixture
+uses floor albedo 0.6, a 0.5-square light of radiance 16 at y=2, and a
+0.6×4 pane at y=0.5, all centred at x=z=0. The 96×32 camera is at
+`[0, 0.4, -0.08]` looking at the origin with a 66° vertical field of view.
+Numerical quadrature of the light's projected solid angle gives both
+reference terms. A 4096-spp photon-map-off render agreed within 0.04% in
+mean radiance. The unclipped map-on results below pool three independent
+photon and camera seeds (7, 104729, 209759).
+
+| Photons | Gather radius | Mean error, old overlap | Mean error, corrected overlap | Peak mapped spill, corrected |
+|---:|---:|---:|---:|---:|
+| 256k | 0.16 | +0.18% | +0.17% | 14.64% |
+| 512k | 0.08 | −0.15% | −0.15% | 7.25% |
+| 2.048M | 0.04 | −0.10% | −0.09% | 1.96% |
+| 4,096 | 0.04 | +22.33% | −1.38% | 0.00% |
+
+The first three rows use 128 spp. The sparse test uses 2048 spp to reduce
+camera variance. Spill is measured relative to the true local total radiance
+where the true pane contribution is zero. In the sparse test the corrected
+overlap reduced the combined image's normalized pixel RMSE from 51.37% to
+15.91%. The dense runs retained almost the same spill at each radius.
+
+Floor probes for the round brilliant (spin 124°, environment weight 4) and
+the oval (environment only) used the same three photon seeds, a 0.02 grid
+step, and the visible floor probes inside `[-0.35, 0.35]²`. The table reports
+the RMS of pointwise standard deviations across seeds, divided by mean mapped
+luminance in the crop. The round's scene radius is 0.03 and the oval's is
+0.021424. The narrower runs use roughly two-thirds of those radii.
+
+| Photon budget and radius | Round brilliant | Oval |
+|---|---:|---:|
+| 8M, scene radius | 13.24% | 7.04% |
+| 8M, narrower | 19.44% | 10.39% |
+| 32M, scene radius | 6.34% | 3.35% |
+| 32M, narrower | 9.62% | 5.16% |
+
+Across all four settings, the mean moved by under 0.2% on either stone. The
+clamped and unclamped 8M grids at the scene radii were byte-identical for
+these seeds. The round's HDRI supplied 92.5% of the measured mean at 8M. Its
+key softbox supplied 2.1% but contributed an absolute seed RMS of 0.124,
+compared with 0.164 for the HDRI. The HDRI had a positive gather everywhere
+in the crop. The key softbox returned positive power for 20.3% of seed-point
+pairs at 8M and 41.6% at 32M. Some points are physically outside its caustic
+footprint. The coverage increase still identifies a practical target for more
+efficient softbox photon emission.
 
 ## Adaptive sampling
 

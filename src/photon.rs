@@ -108,6 +108,7 @@ impl std::str::FromStr for PhotonSourceId {
 /// rejected, preventing caustic "leakage" through opaque surfaces.
 pub struct PhotonMap {
     nodes:     Vec<KdPhoton>,
+    emitted:   u32,
     gather_r2: f32,
     emitter:   PhotonEmitter,
     /// 2 / (π² R²) — Epanechnikov kernel normaliser pre-divided by π.
@@ -130,15 +131,15 @@ impl PhotonMap {
     }
 
     #[cfg(test)]
-    pub(crate) fn single_sun_photon_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32, sun_dir: Vec3) -> Self {
-        let mut nodes = vec![KdPhoton {
+    pub(crate) fn sun_photons_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32, sun_dir: Vec3, count: u32) -> Self {
+        let mut nodes: Vec<_> = (0..count).map(|_| KdPhoton {
             pos: [pos.x, pos.y, pos.z],
             power: [power.x, power.y, power.z],
             nor: [normal.x, normal.y, normal.z],
             axis: 0,
-        }];
+        }).collect();
         kd_build(&mut nodes);
-        Self::from_nodes(nodes, gather_radius, PhotonEmitter::Sun(sun_dir.unit()))
+        Self::from_nodes(nodes, count, gather_radius, PhotonEmitter::Sun(sun_dir.unit()))
     }
 
     #[cfg(test)]
@@ -150,19 +151,19 @@ impl PhotonMap {
             axis: 0,
         }];
         kd_build(&mut nodes);
-        Self::from_nodes(nodes, gather_radius, PhotonEmitter::Quad { source_index, origin, u, v })
+        Self::from_nodes(nodes, 1, gather_radius, PhotonEmitter::Quad { source_index, origin, u, v })
     }
 
     #[cfg(test)]
-    pub(crate) fn single_environment_photon_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32) -> Self {
-        let mut nodes = vec![KdPhoton {
+    pub(crate) fn environment_photons_for_test(pos: Point3, normal: Vec3, power: Color, gather_radius: f32) -> Self {
+        let mut nodes: Vec<_> = (0..5).map(|_| KdPhoton {
             pos: [pos.x, pos.y, pos.z],
             power: [power.x, power.y, power.z],
             nor: [normal.x, normal.y, normal.z],
             axis: 0,
-        }];
+        }).collect();
         kd_build(&mut nodes);
-        Self::from_nodes(nodes, gather_radius, PhotonEmitter::Environment)
+        Self::from_nodes(nodes, 5, gather_radius, PhotonEmitter::Environment)
     }
 
     /// Trace `num_photons` from a directional disk facing `sun_dir` and build
@@ -214,7 +215,7 @@ impl PhotonMap {
 
         photons.shrink_to_fit();
         kd_build(&mut photons);
-        Self::from_nodes(photons, gather_radius, PhotonEmitter::Sun(sun_dir.unit()))
+        Self::from_nodes(photons, num_photons, gather_radius, PhotonEmitter::Sun(sun_dir.unit()))
     }
 
     /// Trace `num_photons` emitted from an environment map — each photon's
@@ -276,7 +277,7 @@ impl PhotonMap {
 
         photons.shrink_to_fit();
         kd_build(&mut photons);
-        Self::from_nodes(photons, gather_radius, PhotonEmitter::Environment)
+        Self::from_nodes(photons, num_photons, gather_radius, PhotonEmitter::Environment)
     }
 
     /// Trace `num_photons` from both sides of a Lambertian quad and build the map.
@@ -326,12 +327,13 @@ impl PhotonMap {
 
         photons.shrink_to_fit();
         kd_build(&mut photons);
-        Self::from_nodes(photons, gather_radius, PhotonEmitter::Quad { source_index, origin: light_origin, u: light_u, v: light_v })
+        Self::from_nodes(photons, num_photons, gather_radius, PhotonEmitter::Quad { source_index, origin: light_origin, u: light_u, v: light_v })
     }
 
-    fn from_nodes(nodes: Vec<KdPhoton>, gather_radius: f32, emitter: PhotonEmitter) -> Self {
+    fn from_nodes(nodes: Vec<KdPhoton>, emitted: u32, gather_radius: f32, emitter: PhotonEmitter) -> Self {
         Self {
             nodes,
+            emitted,
             gather_r2: gather_radius * gather_radius,
             emitter,
             norm:      2.0 / (PI * PI * gather_radius * gather_radius),
@@ -380,18 +382,40 @@ impl PhotonMap {
     /// `scale` adjusts the effective gather radius and its normaliser together.
     /// Keep it fixed when the photon map itself is not being replenished.
     pub fn irradiance_scaled(&self, pos: Point3, normal: Vec3, scale: f32) -> Color {
+        self.gather(pos, normal, scale).0
+    }
+
+    fn gather(&self, pos: Point3, normal: Vec3, scale: f32) -> (Color, u32) {
         if self.nodes.is_empty() {
-            return Color::default();
+            return (Color::default(), 0);
         }
         let r2 = self.gather_r2 * scale * scale;
         let p = [pos.x, pos.y, pos.z];
         let n = [normal.x, normal.y, normal.z];
         let mut acc = Color::default();
-        kd_gather(&self.nodes, &p, r2, &n, &mut acc);
+        let mut hits = 0;
+        kd_gather(&self.nodes, &p, r2, &n, &mut acc, &mut hits);
         // norm = 2/(π² R²); with effective radius R·scale the normaliser is
         // 2/(π² R² scale²) = norm / scale².
-        acc * (self.norm / (scale * scale))
+        (acc * (self.norm / (scale * scale)), hits)
     }
+}
+
+/// Weight the map and the camera suppression using the same support rule.
+/// Each deposited photon's weight excludes that photon. For the camera
+/// path, average the rule over omitting one uniformly chosen emission,
+/// including emissions that did not deposit in this gather.
+fn caustic_overlap_weights(hits: u32, emitted: u32) -> (f32, f32) {
+    const SUPPORT_HITS: u32 = 4;
+    if hits == 0 {
+        return (0.0, 0.0);
+    }
+    if hits > SUPPORT_HITS {
+        return (1.0, 1.0);
+    }
+    let weight = 1.0 / SUPPORT_HITS as f32;
+    let omit_hit = hits as f32 / emitted as f32;
+    ((hits - 1) as f32 * weight, (hits as f32 - omit_hit) * weight)
 }
 
 /// Collection of independent source maps. Keeping each emitter's deposits
@@ -430,6 +454,14 @@ impl PhotonMaps {
     pub fn irradiance_by_source(&self, pos: Point3, normal: Vec3, scale: f32) -> impl Iterator<Item = (PhotonSourceId, Color)> + '_ {
         self.maps.iter().zip(&self.active).filter(|(_, active)| **active)
             .map(move |(map, _)| (map.source_id(), map.irradiance_scaled(pos, normal, scale)))
+    }
+
+    pub fn caustics_by_source(&self, pos: Point3, normal: Vec3, scale: f32) -> impl Iterator<Item = (PhotonSourceId, Color, f32)> + '_ {
+        self.maps.iter().zip(&self.active).filter(|(_, active)| **active).map(move |(map, _)| {
+            let (irradiance, hits) = map.gather(pos, normal, scale);
+            let (map_weight, suppress_probability) = caustic_overlap_weights(hits, map.emitted);
+            (map.source_id(), irradiance * map_weight, suppress_probability)
+        })
     }
 
     pub fn maps_background(&self, source: PhotonSourceId, has_environment: bool, sun_dir: Option<Vec3>, sun_cos_min: f32, dir: Vec3) -> bool {
@@ -494,7 +526,7 @@ fn kd_build(nodes: &mut [KdPhoton]) {
 
 // ── kd-tree gather ────────────────────────────────────────────────────────────
 
-fn kd_gather(nodes: &[KdPhoton], pos: &[f32; 3], r2: f32, normal: &[f32; 3], acc: &mut Color) {
+fn kd_gather(nodes: &[KdPhoton], pos: &[f32; 3], r2: f32, normal: &[f32; 3], acc: &mut Color, hits: &mut u32) {
     let n = nodes.len();
     if n == 0 { return; }
 
@@ -510,6 +542,7 @@ fn kd_gather(nodes: &[KdPhoton], pos: &[f32; 3], r2: f32, normal: &[f32; 3], acc
         // Hemisphere check: skip photons stored on the opposite side of the surface.
         let dot = node.nor[0] * normal[0] + node.nor[1] * normal[1] + node.nor[2] * normal[2];
         if dot > 0.0 {
+            *hits += 1;
             *acc += Color::new(node.power[0], node.power[1], node.power[2]) * (1.0 - d2 / r2);
         }
     }
@@ -520,12 +553,12 @@ fn kd_gather(nodes: &[KdPhoton], pos: &[f32; 3], r2: f32, normal: &[f32; 3], acc
 
     if sq <= 0.0 {
         // Query is on the left (low) side: always search left, only right if sphere extends past split.
-        kd_gather(&nodes[..mid], pos, r2, normal, acc);
-        if sq * sq < r2 { kd_gather(&nodes[mid + 1..], pos, r2, normal, acc); }
+        kd_gather(&nodes[..mid], pos, r2, normal, acc, hits);
+        if sq * sq < r2 { kd_gather(&nodes[mid + 1..], pos, r2, normal, acc, hits); }
     } else {
         // Query is on the right (high) side.
-        kd_gather(&nodes[mid + 1..], pos, r2, normal, acc);
-        if sq * sq < r2 { kd_gather(&nodes[..mid], pos, r2, normal, acc); }
+        kd_gather(&nodes[mid + 1..], pos, r2, normal, acc, hits);
+        if sq * sq < r2 { kd_gather(&nodes[..mid], pos, r2, normal, acc, hits); }
     }
 }
 
@@ -573,6 +606,7 @@ fn trace_photon(
                 // A mixed material only deposits on its selected diffuse
                 // branch. Restore the incident flux in expectation.
                 power *= rec.mat.caustic_deposit_weight(&ray, &rec);
+                if power.x == 0.0 && power.y == 0.0 && power.z == 0.0 { return None; }
                 let nor = rec.normal;
                 return Some(KdPhoton {
                     pos:   [rec.p.x, rec.p.y, rec.p.z],
@@ -605,6 +639,27 @@ mod tests {
 
     fn diffuse() -> Arc<dyn Material> {
         Arc::new(Lambertian { texture: Texture::from(Color::new(0.7, 0.7, 0.7)) })
+    }
+
+    #[test]
+    fn overlap_weights_preserve_the_expected_caustic_in_sparse_gathers() {
+        // Each of eight emissions independently hits with probability 1/8.
+        // The map estimates the hit probability with hits / emitted and the
+        // camera continuation has the same expected value.
+        let emitted = 8;
+        let expected = 0.125_f64;
+        let mut old = 0.0;
+        let mut corrected = 0.0;
+        for mask in 0u32..(1 << emitted) {
+            let hits = mask.count_ones();
+            let probability = expected.powi(hits as i32) * (1.0 - expected).powi((emitted - hits) as i32);
+            let estimate = f64::from(hits) / f64::from(emitted);
+            let (map, suppress) = caustic_overlap_weights(hits, emitted);
+            old += probability * (estimate + if hits == 0 { expected } else { 0.0 });
+            corrected += probability * (estimate * f64::from(map) + expected * (1.0 - f64::from(suppress)));
+        }
+        assert!(old > 1.3 * expected);
+        assert!((corrected - expected).abs() < 1e-9, "combined estimate {corrected}");
     }
 
     fn sphere_above_floor(sphere_material: Arc<dyn Material>) -> HittableList {
@@ -803,7 +858,7 @@ mod tests {
     fn photon_maps_keep_environment_and_area_source_support_separate() {
         let point = Point3::new(0.0, 0.0, 0.0);
         let normal = Vec3::new(0.0, 1.0, 0.0);
-        let env = PhotonMap::single_environment_photon_for_test(
+        let env = PhotonMap::environment_photons_for_test(
             point, normal, Color::new(1.0, 2.0, 3.0), 0.5,
         );
         let quad_origin = Vec3::new(-1.0, 2.0, -1.0);

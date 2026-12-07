@@ -594,9 +594,9 @@ mod caustic_sun_nee_tests {
         let sun_dir = Vec3::new(0.0, 1.0, 0.0);
         let background = Background::Physical { sun_dir, turbidity: 4.5 };
         let lights = HittableList::new();
-        let map = PhotonMap::single_sun_photon_for_test(
+        let map = PhotonMap::sun_photons_for_test(
             Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0),
-            Color::new(2.0, 2.0, 2.0), 0.5, sun_dir,
+            Color::new(2.0, 2.0, 2.0), 0.5, sun_dir, 5,
         );
         let expected = map.irradiance_scaled(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), 1.0)
             * Color::new(0.5, 0.5, 0.5);
@@ -622,6 +622,27 @@ mod caustic_sun_nee_tests {
         assert_eq!(world.specular.sun_nee_evaluations.load(Ordering::Relaxed), 1,
                    "without map support, path tracing must retain its sun NEE fallback");
         assert!(result.x > 0.0 || result.y > 0.0 || result.z > 0.0);
+    }
+
+    #[test]
+    fn lone_sun_photon_cannot_claim_its_own_path() {
+        let sun_dir = Vec3::new(0.0, 1.0, 0.0);
+        let background = Background::Physical { sun_dir, turbidity: 4.5 };
+        let lights = HittableList::new();
+        let map = PhotonMap::sun_photons_for_test(
+            Vec3::default(), Vec3::new(0.0, 0.0, -1.0),
+            Color::new(2.0, 2.0, 2.0), 0.5, sun_dir, 1,
+        );
+        let maps = PhotonMaps::new(vec![map]);
+        let trace = |world: &ScriptWorld, map| {
+            let mut rng = SmallRng::seed_from_u64(7);
+            ray_color(&camera_ray(), world, &background, &lights, 1.0, map, 1.0, 1, &mut rng)
+        };
+        let expected = trace(&scripted_world(), None);
+        let world = scripted_world();
+        let actual = trace(&world, Some(&maps));
+        assert_eq!(world.specular.sun_nee_evaluations.load(Ordering::Relaxed), 1);
+        assert_eq!([actual.x, actual.y, actual.z], [expected.x, expected.y, expected.z]);
     }
 
     #[test]
@@ -871,7 +892,7 @@ fn ray_color_with_state<const RECORD_CAUSTICS: bool>(r: &Ray, world: &dyn Hittab
                     caustic_path.clear_support();
                     if rec.mat.can_receive_caustics() {
                         if let Some(pm) = photon_map {
-                            for (source, irr) in pm.irradiance_by_source(rec.p, rec.normal, pm_scale) {
+                            for (source, irr, suppress_probability) in pm.caustics_by_source(rec.p, rec.normal, pm_scale) {
                                 if irr.x > 0.0 || irr.y > 0.0 || irr.z > 0.0 {
                                     // The sampled diffuse weight includes the
                                     // response and inverse lobe probability.
@@ -880,6 +901,12 @@ fn ray_color_with_state<const RECORD_CAUSTICS: bool>(r: &Ray, world: &dyn Hittab
                                     if RECORD_CAUSTICS {
                                         mapped_caustics += contribution;
                                     }
+                                }
+                                // Use the same ownership decision for the terminal
+                                // emitter and both sides of specular sun MIS.
+                                if suppress_probability >= 1.0
+                                    || (suppress_probability > 0.0 && rng.gen::<f32>() < suppress_probability)
+                                {
                                     caustic_path.record_support(source);
                                 }
                             }
@@ -1276,7 +1303,7 @@ mod bundle_tests {
     fn caustic_output_tracks_spectral_subpaths_without_changing_beauty() {
         let normal = Vec3::new(0.0, 1.0, 0.0);
         let point = Point3::default();
-        let maps = PhotonMaps::new(vec![PhotonMap::single_environment_photon_for_test(
+        let maps = PhotonMaps::new(vec![PhotonMap::environment_photons_for_test(
             point, normal, Color::new(0.5, 0.25, 0.75), 0.5,
         )]);
         let mut world = HittableList::new();
