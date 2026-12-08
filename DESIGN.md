@@ -82,13 +82,13 @@ with four bundles took 57.8 s at 196 spp and 49.4 s at 169 spp. The
 construction and exclude denoising. `gem-final` retains four spectral bundles
 and a 169-spp fallback budget.
 
-For denoised pinhole stills, `gem-final` assigns 289 spp to pixels whose
+For pinhole stills, `gem-final` assigns 289 spp to pixels whose
 center rays first hit a dispersive surface and pads the mask by two pixels
 for antialiasing at the silhouette. The rest of the frame gets 81 spp.
 Both regions sample complete stratified pixel grids. The geometry-based
-allocation is set before camera sampling. Explicit `--samples`, adaptive
-sampling, animation, depth of field, raw output, and frames with no visible
-dispersive geometry use the regular camera sampling path.
+allocation is set before camera sampling and applies with or without OIDN.
+Explicit `--samples`, adaptive sampling, animation, depth of field, and frames
+with no visible dispersive geometry use the regular camera sampling path.
 
 On the round brilliant studio scene, the new allocation and uniform 95% OIDN
 reduced denoised gem-interior RGB variation across two camera seeds from

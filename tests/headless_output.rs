@@ -78,6 +78,33 @@ fn render_help_explains_presets_before_diagnostics() {
 }
 
 #[test]
+fn raw_gem_final_uses_the_split_until_samples_are_overridden() {
+    let directory = test_directory();
+    let image = directory.join("render.png");
+    for (extra_args, expected) in [
+        (&[][..], "289 gem / 81 surroundings"),
+        (&["--samples", "169"][..], "169  (strata 13×13)"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_rustracer"))
+            .args([
+                "--render", "--scene", "scenes/bench.toml", "--preset", "gem-final",
+                "--denoise", "0", "--width", "16", "--height", "16", "--no-photon-map",
+            ])
+            .args(extra_args)
+            .arg("--output")
+            .arg(&image)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(stdout.contains(&format!("Samples:    {expected}")), "{stdout}");
+        assert!(!stdout.contains("OIDN"), "{stdout}");
+        fs::remove_file(&image).unwrap();
+    }
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
 fn headless_render_rejects_invalid_outputs_before_tracing() {
     let directory = test_directory();
     let config = directory.join("renderer.toml");

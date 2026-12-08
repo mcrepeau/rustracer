@@ -97,12 +97,13 @@ photon-map settings explicitly. Job settings such as image size and exposure
 can come from `renderer.toml`. The presets that use a photon map honor the scene's
 caustic enable switch.
 
-For denoised pinhole stills, `gem-final` assigns its sample budgets and feathers its
-OIDN blend using a camera visibility pass. Other render modes use the preset’s
-regular 169-spp budget and a uniform OIDN blend when enabled. An explicit
+For pinhole stills, `gem-final` assigns its sample budgets using a camera
+visibility pass. When OIDN is enabled, the same mask feathers the denoise blend.
+`--denoise 0` skips OIDN and keeps the sample split, including in builds without
+OIDN. Other render modes and scenes without visible dispersive geometry use the
+preset’s regular 169-spp budget and a uniform OIDN blend when enabled. An explicit
 `--samples` sets the whole-frame count or adaptive cap. A positive explicit
-`--denoise` sets a uniform blend. `--denoise 0` skips OIDN entirely and works
-in builds without OIDN.
+`--denoise` sets a uniform blend.
 
 Use `gem-final` as the default for finished gem renders. It budgets at least
 16 million photons when photon mapping is active, and scenes generated from reports

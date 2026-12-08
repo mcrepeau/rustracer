@@ -1,6 +1,6 @@
-# Denoised pinhole stills spend more camera samples on visible dispersive facets.
+# Pinhole stills spend more camera samples on visible dispersive facets.
 # The uniform count applies with adaptive sampling, animation, depth of field,
-# raw output, or a scene without visible dispersive geometry.
+# or a scene without visible dispersive geometry.
 samples = 169
 adaptive = false
 spectral_bundles = 4

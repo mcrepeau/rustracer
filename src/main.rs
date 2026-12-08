@@ -681,12 +681,9 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
     let total_frames = args.frames.map_or(scene_frames, |n| n.min(scene_frames).max(1));
     let is_anim = args.animate && animation.is_some();
     let animation_output = is_anim.then(|| args.output.as_deref().unwrap_or("."));
-    #[cfg(feature = "denoise")]
     let gem_sampling = args.gem_sampling.filter(|_| {
-        !args.adaptive && !is_anim && scene.cam_init.aperture == 0.0 && args.denoise.is_some()
+        !args.adaptive && !is_anim && scene.cam_init.aperture == 0.0
     });
-    #[cfg(not(feature = "denoise"))]
-    let gem_sampling: Option<GemSampling> = None;
     let default_output = (args.output.is_none() && !is_anim && !args.adaptive && gem_sampling.is_none())
         .then(|| output::still_image_path(scene.name, uniform_samples));
     let still_output = args.output.as_deref().or(default_output.as_deref());
@@ -787,7 +784,7 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         let (samples_max, sampling) = if let Some((budget, mask)) = &gem_budget {
             println!("Samples:    {} gem / {} surroundings", budget.gem, budget.surroundings);
             #[cfg(feature = "denoise")]
-            if let Some(blend) = budget.surroundings_denoise {
+            if let (Some(_), Some(blend)) = (args.denoise, budget.surroundings_denoise) {
                 println!("Surroundings OIDN: {:.0}% blend", blend * 100.0);
             }
             (budget.gem, PixelSampling::Gem {
