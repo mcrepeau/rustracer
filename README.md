@@ -43,7 +43,7 @@ render option list.
 This video was assembled using ffmpeg from 192 rendered stills of a gem rotated for each render.
 
 `examples/702531654.pdf` (IGI cert) -> `py report_to_toml.py examples/702531654.pdf --no-chart --rest-on pavilion --grey`
--> `py spin_stills.py scenes/702531654.toml -n 192 --preset final` -> `ffmpeg -r 24 -i "renders/702531654_spin/gem_%04d.png" -c:v libx264 -pix_fmt yuv420p examples/render_lg702531654.mp4`
+-> `py spin_stills.py scenes/702531654.toml -n 192 -- --preset final` -> `ffmpeg -r 24 -i "renders/702531654_spin/gem_%04d.png" -c:v libx264 -pix_fmt yuv420p examples/render_lg702531654.mp4`
 
 ## Build & Run
 
@@ -129,7 +129,7 @@ the scene content, the other the camera and the compute, so they never mix.
 --adaptive           adaptive sampling: run until the convergence target is reached
 --animate            render the scene's animation; still renders are the default
 --frames <n>         with --animate, cap the animation to its first N frames
---spin <deg>         override every [[gems]] spin; render one crisp still per angle
+--spin <deg>         set the spin angle on every [[gems]] entry
 --denoise [strength] uniform OIDN blend (bare flag: 1.0; 0 skips OIDN; positive strengths require the denoise feature)
 --spectral-bundles <k> k-wavelength spectral bundles per dispersive path, 1-8 (default: 1 = classic hero wavelength; the first dispersive refraction splits into k per-wavelength sub-paths)
 --seed <n>           RNG stream offset for independent renders (default: 0)
@@ -166,7 +166,7 @@ usually invisible and keeps interactive previews clean.
 - Default `--firefly 8.0` is right for previews and most stills.
 - For final high-SPP renders prefer `--firefly 0 --denoise`: camera-path clamping is off and OIDN handles residual noise. The photon map keeps its separate storage clamp by default; set `photon_clamp = false` (or pass `--no-photon-clamp`) only for an unclamped caustic reference, which can be very noisy.
 - Use a higher clamp multiplier (e.g. `--firefly 16`) if you render raw and want fewer clipped highlights.
-- `spin_stills.py --firefly <f>` forwards the flag to every still of a spin series.
+- Pass `-- --firefly <f>` to `spin_stills.py` to set the clamp for every still.
 
 ### Caustics (photon map)
 
@@ -258,7 +258,7 @@ final image.
 `--aperture` and `--focus-dist` override the scene camera. Use `--aperture 0`
 for a pinhole camera or a value such as `--aperture 0.06` for a shallow depth
 of field. For stills, omitting `--focus-dist` uses autofocus. Both settings
-are available in config and are forwarded by `spin_stills.py` to each frame.
+are available in config and can be passed after `--` in `spin_stills.py`.
 
 On gem shots, opening the aperture softens internal reflections as well as the
 backdrop. In the gem test, aperture 0.09 reduced measured edge sharpness by
@@ -312,8 +312,10 @@ Use `--frames N` with `--animate` to render only the first N frames.
 - **`report_to_toml.py`** — turns an IGI/GIA grading-report PDF into a renderable `scenes/<report>.toml`
   (stdlib only; see "From a grading-report PDF" below):
   `py report_to_toml.py 625469899.pdf [--env assets/studio_kontrast_04_8k.hdr] [--material X] [--cut Y] [--gap-mm 0.0] [--no-chart] [--lights] [--grey] [--no-caustics] [--no-animation]`
-- **`spin_stills.py`** — renders a gem-rotation series with one still per `--spin <deg>` and a fixed camera:
-  `py spin_stills.py scenes/625469899.toml [-n 96] [-o out/] [--preset final --width 1280 --height 720] [--tonemapper agx|aces] [--exposure f] [--spectral-bundles K] [--firefly f] [--dry-run]`
+- **`spin_stills.py`** renders a gem-rotation series with a fixed camera. Put
+  renderer options after `--`. The script uses `final` when you omit
+  `--preset`. Use `--dry-run` before the separator to preview the commands.
+  `py spin_stills.py scenes/625469899.toml -n 96 -o renders/spin -- --preset gem-final --width 1280 --height 720`
 
 ## Features
 
@@ -466,12 +468,12 @@ exactly the still shot (full 360-degree orbit, 96 frames at 24 fps; opt in with 
 `--cut`, `--gap-mm`, `--no-chart`, `--lights`, `--no-caustics`, `--no-animation`. Unparseable fields produce warnings,
 never a broken file.
 
-Gem-rotation still series (static `spin` per still with a fixed camera;
-the `[animation.orbit]` block above is the camera turntable instead):
+In a gem-rotation series, each frame sets the same `spin` value on every
+`[[gems]]` entry. Each stone rotates about its own center, and the camera
+stays fixed.
 
 ```sh
-py spin_stills.py scenes/625469899.toml     # 96 crisp stills -> renders/625469899_spin/
-# add --tonemapper aces --exposure 0.8 to pass those to every still
+py spin_stills.py scenes/625469899.toml -- --tonemapper aces --exposure 0.8
 ffmpeg -r 24 -i renders/625469899_spin/gem_%04d.png -c:v libx264 -pix_fmt yuv420p gem_spin.mp4
 ```
 The report PDFs and the per-stone scenes they generate stay local (git-ignored) — only

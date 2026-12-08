@@ -335,7 +335,7 @@ def render_toml(f, args):
     lines.append("# Finished gem still: --render --preset gem-final --output gem.png (build with --features denoise)")
     if not args.no_animation:
         lines.append("# Preview turntable:  --render --animate --frames 12 --preset preview --output frames")
-    lines.append("# Gem-spin still series:  py spin_stills.py <this file>   (one crisp still per --spin <deg>, no blur)")
+    lines.append("# Gem-spin still series:  py spin_stills.py <this file> -- --preset final")
     lines.append("")
     lines.append('name = "%s %s"' % (f["report"], f["style"]))
     lines.append("")

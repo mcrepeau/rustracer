@@ -286,7 +286,7 @@ fn print_render_help() {
     println!("  --output <path>      Still image file (default: auto-named), or animation directory (default: .)");
     println!("  --width  <n>         Output width in pixels (default: {WIDTH})");
     println!("  --height <n>         Output height in pixels (default: {HEIGHT})");
-    println!("  --spin <deg>         Set the gem rotation for a still");
+    println!("  --spin <deg>         Set the spin angle on every [[gems]] entry");
     println!("  --aperture <f> / --focus-dist <f>  Set aperture and focus distance");
     println!("  --animate            Render the scene's [animation] block (stills are the default)");
     println!("  --frames <n>         With --animate, cap the animation to its first N frames");
