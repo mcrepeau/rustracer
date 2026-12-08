@@ -173,6 +173,82 @@ fn headless_render_rejects_invalid_settings_before_photon_emission() {
 }
 
 #[test]
+fn headless_render_rejects_repeated_settings_options() {
+    let directory = test_directory();
+    let config = directory.join("renderer.toml");
+    fs::write(&config, "").unwrap();
+    assert_preflight_error(
+        render_command(&config).arg("--config").arg(&config),
+        "--config may only be specified once",
+    );
+    assert_preflight_error(
+        render_command(&config).args(["--preset", "preview", "--preset", "reference"]),
+        "--preset may only be specified once",
+    );
+    fs::remove_file(config).unwrap();
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn headless_outputs_cannot_overwrite_the_scene_or_settings() {
+    let directory = test_directory();
+    let scene = directory.join("scene.toml");
+    let original = fs::read("scenes/bench.toml").unwrap();
+    fs::write(&scene, &original).unwrap();
+    let config = directory.join("renderer.toml");
+    let config_content = b"width = 8\n";
+    fs::write(&config, config_content).unwrap();
+    let image = directory.join("render.png");
+
+    assert_preflight_error(
+        render_command(&config)
+            .arg("--scene")
+            .arg(&scene)
+            .arg("--output")
+            .arg(&image)
+            .arg("--linear-pfm")
+            .arg(directory.join("./scene.toml")),
+        "would overwrite input",
+    );
+    assert_preflight_error(
+        render_command(&config)
+            .arg("--scene")
+            .arg(&scene)
+            .args(["--caustic-probe-grid", "0", "0", "0", "0", "0", "1"])
+            .arg(&config),
+        "would overwrite input",
+    );
+
+    let preset_dir = directory.join("presets");
+    fs::create_dir(&preset_dir).unwrap();
+    let preset = preset_dir.join("test.toml");
+    fs::write(&preset, config_content).unwrap();
+    let benchmark = fs::canonicalize("scenes/bench.toml").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rustracer"));
+    assert_preflight_error(
+        command
+            .current_dir(&directory)
+            .args(["--render", "--preset", "test", "--scene"])
+            .arg(benchmark)
+            .arg("--output")
+            .arg(&image)
+            .arg("--caustic-pfm")
+            .arg(&preset),
+        "would overwrite input",
+    );
+
+    assert_eq!(fs::read(&scene).unwrap(), original);
+    assert_eq!(fs::read(&config).unwrap(), config_content);
+    assert_eq!(fs::read(&preset).unwrap(), config_content);
+    assert!(!image.exists());
+    fs::remove_file(preset).unwrap();
+    fs::remove_dir(preset_dir).unwrap();
+    fs::remove_file(scene).unwrap();
+    fs::remove_file(config).unwrap();
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
 fn animation_checks_later_frame_paths_before_tracing() {
     let directory = test_directory();
     let config = directory.join("renderer.toml");

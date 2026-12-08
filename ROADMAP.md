@@ -88,9 +88,19 @@ Implemented in `tests/render_baseline.rs` + `tests/baselines/bench_64.toml`
 
     cargo test --release --test render_baseline -- --ignored
 
-Re-baseline (intended rendering changes only, dedicated commit):
+The test passes an explicit renderer config so local settings cannot change the
+comparison. For an intended rendering change, set `RUSTRACER_UPDATE_BASELINES=1`
+and run the same test. Commit the baseline separately.
 
-    RUSTRACER_UPDATE_BASELINES=1 cargo test --release --test render_baseline -- --ignored
+```powershell
+$env:RUSTRACER_UPDATE_BASELINES = "1"
+try { cargo test --release --test render_baseline -- --ignored }
+finally { Remove-Item Env:RUSTRACER_UPDATE_BASELINES }
+```
+
+```sh
+RUSTRACER_UPDATE_BASELINES=1 cargo test --release --test render_baseline -- --ignored
+```
 
 Provisional tolerance bands (10% means / 30% p99) should be tightened after
 one green run on each CI platform; cross-platform drift has not been

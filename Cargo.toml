@@ -13,6 +13,7 @@ image = { version = "0.25", features = ["exr"] }
 tobj  = "4"
 serde = { version = "1", features = ["derive"] }
 toml  = "0.8"
+same-file = "1"
 oidn  = { version = "2", optional = true }
 
 [features]

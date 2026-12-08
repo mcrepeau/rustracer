@@ -81,6 +81,7 @@ cargo run --release -- --render --preset preview --output preview.png
 Settings load from built-in defaults, then `renderer.toml` or `--config PATH`,
 then `--preset NAME`, and finally explicit CLI flags. Each layer overrides
 the previous one. Preset files live in `presets/`.
+Use each of `--config` and `--preset` at most once per render.
 
 ### Presets (shipped as readable files in `presets/`)
 
@@ -145,7 +146,8 @@ parentheses): `--firefly` (`firefly_clamp`),
 Headless rendering checks render settings and known output paths before
 building the photon map. Still images, PFM files, and caustic probe CSVs need
 an existing parent directory. Animation output directories are created as
-needed.
+needed. An output path must point to a different file from the input scene,
+base config, and preset.
 
 Headless rendering exits with status 1 if OIDN fails or a requested output
 cannot be written. An animation stops on the first failed frame and keeps any

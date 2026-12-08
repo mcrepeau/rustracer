@@ -172,14 +172,34 @@ fn image_output_format(path: &str) -> Result<ImageFormat, String> {
     Ok(format)
 }
 
-pub(crate) fn validate_image_output(path: &str) -> Result<PathBuf, String> {
+pub(crate) struct OutputPath {
+    resolved: PathBuf,
+    existing: Option<same_file::Handle>,
+}
+
+impl OutputPath {
+    pub(crate) fn aliases(&self, other: &Self) -> bool {
+        self.resolved == other.resolved
+            || (cfg!(windows) && self.resolved.as_os_str().eq_ignore_ascii_case(other.resolved.as_os_str()))
+            || self.existing.as_ref().is_some_and(|file| Some(file) == other.existing.as_ref())
+    }
+
+    pub(crate) fn protect_inputs(&self, path: &str, inputs: &[(String, same_file::Handle)]) -> Result<(), String> {
+        if let Some((input, _)) = inputs.iter().find(|(_, file)| Some(file) == self.existing.as_ref()) {
+            return Err(format!("Output '{path}' would overwrite input '{input}'"));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_image_output(path: &str) -> Result<OutputPath, String> {
     image_output_format(path)?;
     validate_output_file(path).map_err(|e| format!("Failed to save image '{path}': {e}"))
 }
 
 /// Verify the parent and any existing file without creating or truncating output.
-/// The resolved path also lets callers catch aliases through relative paths and links.
-pub(crate) fn validate_output_file(path: &str) -> std::io::Result<PathBuf> {
+/// Keep file identity for existing targets, including aliases through hard links.
+pub(crate) fn validate_output_file(path: &str) -> std::io::Result<OutputPath> {
     use std::fs::{canonicalize, metadata, OpenOptions};
     use std::io::{Error, ErrorKind};
 
@@ -198,10 +218,14 @@ pub(crate) fn validate_output_file(path: &str) -> std::io::Result<PathBuf> {
             if !metadata(path)?.is_file() {
                 return Err(Error::new(ErrorKind::InvalidInput, "output must be a regular file"));
             }
-            OpenOptions::new().write(true).open(path)?;
-            canonicalize(path)
+            let file = OpenOptions::new().write(true).open(path)?;
+            let existing = same_file::Handle::from_file(file)?;
+            Ok(OutputPath { resolved: canonicalize(path)?, existing: Some(existing) })
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(canonicalize(parent)?.join(name)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(OutputPath {
+            resolved: canonicalize(parent)?.join(name),
+            existing: None,
+        }),
         Err(e) => Err(e),
     }
 }

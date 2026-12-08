@@ -142,6 +142,7 @@ impl Default for FireflyConfig {
 
 pub(crate) struct RenderArgs {
     pub(crate) scene:      String,
+    settings_paths: Vec<String>,
     pub(crate) firefly:    FireflyConfig,
     pub(crate) aperture:   Option<f32>,
     pub(crate) focus_dist: Option<f32>,
@@ -190,6 +191,7 @@ impl Default for RenderArgs {
     fn default() -> Self {
         Self {
             scene:           "scenes/scene.toml".to_string(),
+            settings_paths:  Vec::new(),
             firefly:         FireflyConfig::default(),
             aperture:        None,
             focus_dist:      None,
@@ -342,16 +344,19 @@ fn parse_render_args() -> Result<RenderArgs, String> {
     // Precedence: built-in defaults < base config (renderer.toml / --config PATH)
     // < --preset NAME (= presets/NAME.toml) < explicit flags below, so any explicit
     // flag later in the command line overrides config and preset, regardless of order.
-    if let Some(path) = render_config::base_config_path(&argv) {
-        let cfg = render_config::load(&path).map_err(|e| format!("config '{path}': {e}"))?;
+    let config = render_config::base_config_path(&argv)?;
+    let preset = render_config::single_option(&argv, "--preset")?;
+    if let Some(path) = config {
+        let cfg = render_config::load(path).map_err(|e| format!("config '{path}': {e}"))?;
         cfg.apply_to(&mut r)?;
         println!("Config: {path}");
+        r.settings_paths.push(path.to_owned());
     }
-    if let Some(pos) = argv.iter().position(|a| a == "--preset") {
-        let name = argv.get(pos + 1).ok_or("--preset requires a name. See --render --help.")?;
+    if let Some(name) = preset {
         let (cfg, path) = render_config::load_preset(name)?;
         cfg.apply_to(&mut r)?;
         println!("Config: {path}  (preset {name})");
+        r.settings_paths.push(path);
     }
     let mut it = argv.into_iter().peekable();
     while let Some(flag) = it.next() {
@@ -563,10 +568,16 @@ fn build_render_photon_maps(args: &RenderArgs, scene: &mut SceneData) -> Result<
     Ok(photon_map_build_time)
 }
 
-fn validate_still_outputs(args: &RenderArgs, image_path: Option<&str>) -> Result<(), String> {
+fn validate_still_outputs(
+    args: &RenderArgs,
+    image_path: Option<&str>,
+    inputs: &[(String, same_file::Handle)],
+) -> Result<(), String> {
     let mut destinations = Vec::new();
     if let Some(path) = image_path {
-        destinations.push((path, output::validate_image_output(path)?));
+        let target = output::validate_image_output(path)?;
+        target.protect_inputs(path, inputs)?;
+        destinations.push((path, target));
     }
     for (path, label) in [
         (args.linear_pfm.as_deref(), "linear radiance"),
@@ -575,8 +586,9 @@ fn validate_still_outputs(args: &RenderArgs, image_path: Option<&str>) -> Result
         let Some(path) = path else { continue; };
         let resolved = output::validate_output_file(path)
             .map_err(|e| format!("Failed to save {label} '{path}': {e}"))?;
+        resolved.protect_inputs(path, inputs)?;
         for (previous, target) in &destinations {
-            if target == &resolved || (cfg!(windows) && target.as_os_str().eq_ignore_ascii_case(resolved.as_os_str())) {
+            if target.aliases(&resolved) {
                 return Err(format!("Output paths must be separate: '{previous}' and '{path}' refer to the same file"));
             }
         }
@@ -614,9 +626,17 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
     let mut scene = scene_file::load_with(&args.scene, args.spin).map_err(|e| {
         format!("Failed to load '{}': {e}\nScenes are .toml files - e.g. --scene scenes/scene.toml", args.scene)
     })?;
+    let inputs = std::iter::once(&args.scene).chain(&args.settings_paths)
+        .map(|path| {
+            same_file::Handle::from_path(path)
+                .map(|file| (path.clone(), file))
+                .map_err(|e| format!("Cannot verify input '{path}': {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if let Some(grid) = &args.caustic_probe_grid {
-        output::validate_output_file(&grid.output)
+        let target = output::validate_output_file(&grid.output)
             .map_err(|e| format!("Caustic probe failed: cannot create '{}': {e}", grid.output))?;
+        target.protect_inputs(&grid.output, &inputs)?;
         build_render_photon_maps(&args, &mut scene)?;
         let photon_maps = scene.photon_map.as_deref()
             .ok_or("--caustic-probe-grid requires an enabled photon map")?;
@@ -688,10 +708,11 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         std::fs::create_dir_all(directory)
             .map_err(|e| format!("Failed to create animation output directory '{directory}': {e}"))?;
         for frame in 0..total_frames {
-            output::validate_image_output(&animation_frame_path(directory, &slug, frame))?;
+            let path = animation_frame_path(directory, &slug, frame);
+            output::validate_image_output(&path)?.protect_inputs(&path, &inputs)?;
         }
     } else {
-        validate_still_outputs(&args, still_output)?;
+        validate_still_outputs(&args, still_output, &inputs)?;
     }
     let photon_map_build_time = build_render_photon_maps(&args, &mut scene)?;
 
@@ -896,7 +917,7 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         } else {
             // Adaptive and gem sampling determine the filename's SPP at runtime.
             let path = output::still_image_path(scene.name, actual_spp);
-            validate_still_outputs(&args, Some(&path))?;
+            validate_still_outputs(&args, Some(&path), &inputs)?;
             path
         };
         if let Some(path) = &args.linear_pfm {
@@ -1059,20 +1080,40 @@ fn mark_converged(
     adap_conv.iter().filter(|&&c| c).count()
 }
 
-fn write_tonemap(buf: &mut [u32], accumulator: &[Color], sc: f32, exposure: f32, tm: ToneMapper) {
-    buf.par_iter_mut()
-        .zip(accumulator.par_iter())
-        .for_each(|(dst, &acc)| *dst = to_rgb_u32(acc * sc, exposure, tm));
+/// Build the same linear frame for display and PNG export. The viewer's
+/// render scratch buffer is available between passes, so this needs no allocation.
+fn prepare_viewer_frame(
+    frame: &mut [Color],
+    accumulator: &[Color],
+    pixel_samples: &[u32],
+    #[cfg(feature = "denoise")] oidn: Option<(&Mutex<Vec<Color>>, f32)>,
+) {
+    #[cfg(feature = "denoise")]
+    let denoised_frame = oidn.and_then(|(colors, blend)| {
+        let colors = colors.lock().unwrap();
+        (colors.len() == accumulator.len()).then_some((colors, blend))
+    });
+    frame.par_iter_mut().enumerate().for_each(|(i, dst)| {
+        let raw = accumulator[i] / pixel_samples[i].max(1) as f32;
+        #[cfg(feature = "denoise")]
+        if let Some((colors, blend)) = &denoised_frame {
+            *dst = colors[i] * *blend + raw * (1.0 - *blend);
+            return;
+        }
+        *dst = raw;
+    });
 }
 
-/// Adaptive-sampling display: each pixel uses its own sample count.
-fn write_tonemap_adaptive(buf: &mut [u32], accumulator: &[Color], pixel_samples: &[u32], exposure: f32, tm: ToneMapper) {
-    buf.par_iter_mut()
-        .zip(accumulator.par_iter())
-        .zip(pixel_samples.par_iter())
-        .for_each(|((dst, &acc), &n)| {
-            *dst = to_rgb_u32(acc, exposure / n.max(1) as f32, tm);
-        });
+#[cfg(all(test, feature = "denoise"))]
+#[test]
+fn viewer_denoise_blend_uses_each_pixels_sample_count() {
+    let totals = [Color::new(2.0, 4.0, 6.0), Color::new(8.0, 16.0, 24.0)];
+    let denoised = Mutex::new(vec![Color::new(3.0, 4.0, 5.0); totals.len()]);
+    let mut frame = [Color::default(); 2];
+    prepare_viewer_frame(&mut frame, &totals, &[2, 8], Some((&denoised, 0.5)));
+    for pixel in frame {
+        assert_eq!((pixel.x, pixel.y, pixel.z), (2.0, 3.0, 4.0));
+    }
 }
 
 /// Maximum relative standard error (σ/μ) to consider a pixel converged.
@@ -1175,8 +1216,12 @@ fn main() {
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
         // base config (renderer.toml / --config PATH) supplies defaults; CLI flags below override
-        if let Some(path) = render_config::base_config_path(&args) {
-            match render_config::load(&path) {
+        let config = render_config::base_config_path(&args).unwrap_or_else(|e| {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        });
+        if let Some(path) = config {
+            match render_config::load(path) {
                 Ok(cfg) => {
                     println!("Config: {path}");
                     if let Some(s) = cfg.scene      { file_scene = s; }
@@ -1243,8 +1288,6 @@ fn main() {
     // Adaptive sampling state
     let mut tonemapper          = ToneMapper::AgX;
     let     firefly             = FireflyConfig::default();
-    let     vignette            = 0.0f32;
-    let     distortion          = 0.0f32;
     let mut adaptive_on         = false;
     let     min_adaptive_samples: u32 = 128;
     let mut photon_map_on  = true;
@@ -1332,29 +1375,15 @@ fn main() {
                                     }
                                 }
                                 VirtualKeyCode::P => {
-                                    #[cfg(feature = "denoise")]
-                                    let result = {
-                                        let denoised_guard = denoised.lock().unwrap();
-                                        if oidn_on && denoised_guard.len() == (win_w * win_h) as usize {
-                                            let sc = 1.0 / samples.max(1) as f32;
-                                            let blended: Vec<Color> = accumulator.iter().zip(denoised_guard.iter())
-                                                .map(|(acc, den)| *den * denoise_blend + *acc * sc * (1.0 - denoise_blend))
-                                                .collect();
-                                            let blended = apply_optics(&blended, win_w, win_h, vignette, distortion);
-                                            save_png(&blended, 1, None, scene.name, win_w, win_h, exposure, tonemapper, Some(samples), None)
-                                        } else {
-                                            let ps = Some(pixel_samples.as_slice());
-                                            let acc2 = apply_optics(&accumulator, win_w, win_h, vignette, distortion);
-                                            save_png(&acc2, samples, ps, scene.name, win_w, win_h, exposure, tonemapper, None, None)
+                                    if samples > 0 {
+                                        prepare_viewer_frame(&mut scratch, &accumulator, &pixel_samples,
+                                            #[cfg(feature = "denoise")]
+                                            oidn_on.then_some((&*denoised, denoise_blend)),
+                                        );
+                                        if let Err(e) = save_png(&scratch, 1, None, scene.name, win_w, win_h,
+                                                                 exposure, tonemapper, Some(samples), None) {
+                                            eprintln!("Error: {e}");
                                         }
-                                    };
-                                    #[cfg(not(feature = "denoise"))]
-                                    let result = {
-                                        let ps = Some(pixel_samples.as_slice());
-                                        save_png(&accumulator, samples, ps, scene.name, win_w, win_h, exposure, tonemapper, None, None)
-                                    };
-                                    if let Err(e) = result {
-                                        eprintln!("Error: {e}");
                                     }
                                 }
                                 VirtualKeyCode::L => {
@@ -1615,47 +1644,14 @@ fn main() {
             }
 
             Event::RedrawRequested(_) => {
+                prepare_viewer_frame(&mut scratch, &accumulator, &pixel_samples,
+                    #[cfg(feature = "denoise")]
+                    oidn_on.then_some((&*denoised, denoise_blend)),
+                );
                 let mut buffer = surface.buffer_mut().unwrap();
-                let sc = 1.0 / samples.max(1) as f32;
-                let buf: &mut [u32] = &mut buffer;
-                #[cfg(feature = "denoise")]
-                {
-                    let denoised_guard = denoised.lock().unwrap();
-                    let use_denoised = oidn_on && denoised_guard.len() == (win_w * win_h) as usize;
-                    if use_denoised {
-                        if adaptive_on {
-                            buf.par_iter_mut()
-                                .zip(accumulator.par_iter())
-                                .zip(denoised_guard.par_iter())
-                                .zip(pixel_samples.par_iter())
-                                .for_each(|(((dst, &acc), &den), &n)| {
-                                    let raw = acc / n.max(1) as f32;
-                                    *dst = to_rgb_u32(den * denoise_blend + raw * (1.0 - denoise_blend), exposure, tonemapper);
-                                });
-                        } else {
-                            let sc = 1.0 / samples.max(1) as f32;
-                            buf.par_iter_mut()
-                                .zip(accumulator.par_iter())
-                                .zip(denoised_guard.par_iter())
-                                .for_each(|((dst, &acc), &den)| {
-                                    let raw = acc * sc;
-                                    *dst = to_rgb_u32(den * denoise_blend + raw * (1.0 - denoise_blend), exposure, tonemapper);
-                                });
-                        }
-                    } else if adaptive_on {
-                        write_tonemap_adaptive(buf, &accumulator, &pixel_samples, exposure, tonemapper);
-                    } else {
-                        let disp = apply_optics(&accumulator, win_w, win_h, vignette, distortion);
-                        write_tonemap(buf, &disp, sc, exposure, tonemapper);
-                    }
-                }
-                #[cfg(not(feature = "denoise"))]
-                if adaptive_on {
-                    write_tonemap_adaptive(buf, &accumulator, &pixel_samples, exposure, tonemapper);
-                } else {
-                    let disp = apply_optics(&accumulator, win_w, win_h, vignette, distortion);
-                    write_tonemap(buf, &disp, sc, exposure, tonemapper);
-                }
+                buffer.par_iter_mut().zip(&scratch).for_each(|(dst, &color)| {
+                    *dst = to_rgb_u32(color, exposure, tonemapper);
+                });
                 buffer.present().unwrap();
             }
 

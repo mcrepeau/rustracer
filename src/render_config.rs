@@ -68,14 +68,27 @@ pub fn load(path: &str) -> Result<RenderConfig, String> {
     toml::from_str(&text).map_err(|e| format!("cannot parse '{path}': {e}"))
 }
 
+/// Read an option that may be supplied at most once.
+pub(crate) fn single_option<'a>(argv: &'a [String], flag: &str) -> Result<Option<&'a str>, String> {
+    let mut positions = argv.iter().enumerate().filter(|(_, arg)| *arg == flag);
+    let Some((position, _)) = positions.next() else { return Ok(None); };
+    if positions.next().is_some() {
+        return Err(format!("{flag} may only be specified once"));
+    }
+    argv.get(position + 1).map(String::as_str)
+        .filter(|value| !value.starts_with("--"))
+        .map(Some)
+        .ok_or_else(|| format!("{flag} requires a value"))
+}
+
 /// Base config path for this invocation: explicit `--config PATH` if present,
 /// otherwise `renderer.toml` in the current directory when it exists.
-pub fn base_config_path(argv: &[String]) -> Option<String> {
-    if let Some(pos) = argv.iter().position(|a| a == "--config") {
-        return argv.get(pos + 1).cloned();
+pub fn base_config_path(argv: &[String]) -> Result<Option<&str>, String> {
+    if let Some(path) = single_option(argv, "--config")? {
+        return Ok(Some(path));
     }
     let default = "renderer.toml";
-    if Path::new(default).exists() { Some(default.to_string()) } else { None }
+    Ok(Path::new(default).exists().then_some(default))
 }
 
 /// `--preset NAME` is sugar for `--config presets/NAME.toml`.
@@ -222,7 +235,7 @@ mod tests {
     fn base_config_path_prefers_explicit_flag() {
         let argv = vec!["rustracer".to_string(), "--render".to_string(),
                         "--config".to_string(), "my.toml".to_string()];
-        assert_eq!(base_config_path(&argv), Some("my.toml".to_string()));
+        assert_eq!(base_config_path(&argv).unwrap(), Some("my.toml"));
         let argv = vec!["rustracer".to_string(), "--scene".to_string(), "s.toml".to_string()];
         // no --config: falls back to ./renderer.toml only if it exists (CWD-dependent),
         // so just assert it does not panic and returns None-or-default consistently
