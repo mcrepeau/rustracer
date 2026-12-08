@@ -6,39 +6,16 @@ acceptance criteria.
 
 ## 1. GIA report parser (report_to_toml.py)
 
-**Goal.** `report_to_toml.py` currently parses IGI report PDFs only. Add GIA
-grading-report support so GIA PDFs produce the same `[[gems]]` scene TOML.
+**Status.** The CLI imports the English GIA Natural Diamond Grading Report
+facsimile layout for round brilliants on Windows. `pdfplumber` reads the grading
+panel and Windows OCR reads the embedded proportions diagram. GIA and IGI
+share the scene emitter. The `--lab {auto,igi,gia}` override is optional.
 
-**Current state.** `report_to_toml.py` extracts fields from the PDF text with
-IGI-oriented keyword/regex profiles (proportions diagram order
-`crown% table% pavilion% culet depth% PROPORTIONS`, measurements line,
-"LABORATORY GROWN"/"NATURAL" origin, etc.), then emits a scene with
-`center`/`rest_on`, `[caustics]`, optional chart card / lights / animation.
-
-**Scope / design.**
-- Add a lab-detection step: read the PDF header/text, detect "GIA" vs "IGI"
-  (e.g. "GIA" logo text / report number format), select the extraction
-  profile accordingly. Keep one code path for scene emission.
-- GIA layout differences to handle: proportions often given as a diagram
-  with `table% crown% pavilion% depth%` in varying order plus crown/pavilion
-  *angles*; "Cut: Excellent" grade (map to table/crown/pavilion targets if
-  proportions absent); laser inscription line; "Measurements" line format
-  `x.xx x x.xx mm`; carat line. Reuse the existing mm/ct fallback logic.
-- GIA reports for non-round cuts (oval, cushion, princess...) should map to
-  the existing `cut` presets (`brilliant`, `step`, `princess`, ...) via a
-  shape keyword ("ROUND BRILLIANT", "OVAL", "CUSHION", ...).
-- CLI: no new required flags; `--lab {auto,igi,gia}` optional override
-  (default auto).
-
-**Files.** `report_to_toml.py` only (field profiles + detection). No renderer
-changes. Test PDFs: add one small GIA sample PDF under `examples/` if
-available/licensable, plus unit tests with synthetic text snippets (the
-existing tests parse TOML strings; add parser-level tests feeding raw text).
-
-**Acceptance.** `py report_to_toml.py examples/<gia>.pdf -o /tmp/g.toml`
-produces a scene that loads (`rustracer --render --scene /tmp/g.toml ...`)
-and the emitted proportions match the PDF within rounding; IGI output is
-byte-identical to before for `examples/702531654.pdf`.
+**Next.** Verify the parser against more round brilliants with different
+proportions and against older GIA layouts. Use representative reports before
+adding other cuts, report families, or OCR support on other platforms. Require
+usable geometry measurements or an explicit user-supplied geometry for new
+layouts. A cut grade alone cannot identify the stone's proportions.
 
 ## 2. Ring mount / prongs for ring shots
 

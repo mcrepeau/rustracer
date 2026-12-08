@@ -309,8 +309,8 @@ Use `--frames N` with `--animate` to render only the first N frames.
   (other maps via `--env`, e.g. `studio_kontrast_04_8k.hdr`). Purchased assets stay local
   (git-ignored); `scenes/scene.toml` demos with the local `sunset_puresky_4k.hdr`.
 
-- **`report_to_toml.py`** — turns an IGI/GIA grading-report PDF into a renderable `scenes/<report>.toml`
-  (stdlib only; see "From a grading-report PDF" below):
+- **`report_to_toml.py`** — turns an IGI electronic-copy report or a supported GIA facsimile into a renderable `scenes/<report>.toml`
+  (see [From a grading-report PDF](#from-a-grading-report-pdf)):
   `py report_to_toml.py 625469899.pdf [--env assets/studio_kontrast_04_8k.hdr] [--material X] [--cut Y] [--gap-mm 0.0] [--no-chart] [--lights] [--grey] [--no-caustics] [--no-animation]`
 - **`spin_stills.py`** renders a gem-rotation series with a fixed camera. Put
   renderer options after `--`. The script uses `final` when you omit
@@ -437,20 +437,37 @@ clover) need an OBJ mesh.
 
 ## From a grading-report PDF
 
-`py report_to_toml.py REPORT.pdf` (Python stdlib only) pulls the IGI/GIA fields straight out of the
-PDF's FlateDecode text streams — report number/date, description (-> material preset), cutting
-style (-> cut preset), measurements, carat weight, color/clarity grades, the proportions
-diagram (crown% / table% / pavilion% / depth%; both the classic '... PROPORTIONS' layout and
-the newer crown/pavilion/culet/depth/table layout are parsed), the girdle descriptor (single
-word or range like 'Slightly Thick To Thick' -> midpoint %) and the girdle condition
-('(Faceted)' / '(Polished)' / '(Bruted)' -> `girdle_finish`, which gives a faceted girdle its
-wavy/alveola band; uniform/polished/bruted girdles instead get a smooth cylindrical outline (fine 64-gon shell, 0.12% deviation) with the facet planes attached inside it). Gem `material` also accepts the debug values `"checker"` / `"opaque"` to render the raw facet geometry (facet layout/normals check) — and writes a ready-to-render scene TOML into
-`scenes/` (next to this script):
+`py report_to_toml.py REPORT.pdf` detects the lab and writes a scene into `scenes/`
+by default. IGI electronic-copy reports use the Python standard library. The
+importer reads the report details and proportions, then selects the material and
+cut presets from the reported description and cutting style.
+
+For IGI reports, the girdle descriptor maps to a thickness percentage. For ranges such as
+“Slightly Thick To Thick,” the parser uses the midpoint. The girdle condition
+sets `girdle_finish`. A faceted girdle has a wavy band, while uniform, polished,
+and bruted girdles use a smooth 64-sided shell. Set the gem material to
+`"checker"` or `"opaque"` to inspect the facet geometry.
 
 ```
 py report_to_toml.py 625469899.pdf        # writes scenes/625469899.toml
 cargo run --release -- --scene scenes/625469899.toml
 ```
+
+GIA import supports the English Natural Diamond Grading Report facsimile layout
+for round brilliants. It uses `pdfplumber` for text and Windows English (United States)
+OCR for the proportions diagram. Use `--lab gia` if auto-detection misses the
+header. Import stops if required proportions cannot be read or cross-checked.
+
+```
+py -m pip install pdfplumber
+py report_to_toml.py GIA_REPORT.pdf --no-chart
+```
+
+The scene uses mean diameter, reported table size, crown and pavilion angles,
+and reported girdle thickness and finish. Crown and pavilion percentages, the
+culet grade, and any readable star and lower-half lengths are recorded as comments.
+The round-brilliant model uses a pointed culet and idealized facets. Clarity is
+recorded in the scene header and the clarity plot is outside the import scope.
 
 By default the generated scene rests the stone in contact (gap 0) centered on a grey chart card (the purchased
 `greyChart_OBJ.obj` mesh, textured with its sRGB TIFF, at true scale - 18 cm wide, i.e. 180/L_mm stone lengths) on a pbr disk floor (radius 30), lit by
@@ -465,8 +482,8 @@ ready-to-render `[animation]` / `[animation.orbit]` block derived from the fixed
 (look_at = stone centre, look_from = look_at + [2.5840, 2.1961, -4.5380],
 vfov 20 deg), so every stone gets identical framing and frame 0 of the turntable is
 exactly the still shot (full 360-degree orbit, 96 frames at 24 fps; opt in with `--animate`). Overrides: `--material`,
-`--cut`, `--gap-mm`, `--no-chart`, `--lights`, `--no-caustics`, `--no-animation`. Unparseable fields produce warnings,
-never a broken file.
+`--cut`, `--gap-mm`, `--no-chart`, `--lights`, `--no-caustics`, `--no-animation`. IGI imports warn about
+unreadable fields and use the scene defaults where possible.
 
 In a gem-rotation series, each frame sets the same `spin` value on every
 `[[gems]]` entry. Each stone rotates about its own center, and the camera
