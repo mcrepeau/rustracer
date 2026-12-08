@@ -137,8 +137,8 @@ the scene content, the other the camera and the compute, so they never mix.
 
 Advanced flags, still accepted on the CLI but meant for `renderer.toml` (config keys in
 parentheses): `--firefly` (`firefly_clamp`),
-`--aperture` / `--focus-dist` / `--vignette` / `--distortion` (`aperture` / `focus_dist` /
-`vignette` / `distortion`), `--convergence` / `--min-samples` (`convergence_pct` /
+`--aperture` / `--focus-dist` (`aperture` / `focus_dist`),
+`--convergence` / `--min-samples` (`convergence_pct` /
 `min_samples`), `--no-photon-map` (`no_photon_map = true`), `--no-photon-clamp`
 (`photon_clamp = false`), `--spectral-bundles`
 (`spectral_bundles`), `--seed` (`seed`).
@@ -210,7 +210,7 @@ and `--caustic-weights equal` restores an even split. Headless renders print
 the resulting counts. Each map is normalized by its own emitted count.
 
 For linear convergence checks, `--linear-pfm path.pfm` also saves normalized
-linear RGB radiance before optics, denoising, and tone mapping. `--caustic-photons`
+linear RGB radiance before denoising and tone mapping. `--caustic-photons`
 and `--caustic-radius` override the scene's total photon budget and gather radius;
 `--photon-seed` changes photon emission independently of camera sampling. Keep
 the camera `--seed` fixed while sweeping photon seeds, and disable clipping with
@@ -253,21 +253,18 @@ suppression, tone mapping, or image reconstruction. Compare grids across photon
 seeds, budgets, and radii to measure estimator stability separately from the
 final image.
 
-### Camera optics (macro look)
+### Depth of field
 
-`--aperture` / `--focus-dist` override the scene camera (DOF; the scene's autofocus
-focus is used when `--focus-dist` is omitted). `--vignette` (linear-light corner
-falloff, corners at `1 - v`) and `--distortion` (faint barrel, lines bow outward)
-are post effects applied before tonemapping — e.g. `--vignette 0.25 --distortion 0.02`
-for a gentle product-still look, or `--aperture 0.06` for a macro close-up. All are
-also config keys (`vignette`, `distortion`, `aperture`, `focus_dist`) and are forwarded
-by `spin_stills.py` to every still of a spin series. Defaults are zero (pinhole), so
-scenes render unchanged unless you ask for them. Note: do not open the aperture for
-"background bokeh" on gem shots — the stone's refracted interior is a virtual image
-far behind the focal plane, so any lens blur that softens the backdrop also softens
-the reflections inside the gem (measured: aperture 0.09 costs ~13% of the stone's
-edge sharpness while the textureless grey sweep gains nothing). Scenes may include
-an `[animation.orbit]` for turntables, but it only runs when you pass `--animate`.
+`--aperture` and `--focus-dist` override the scene camera. Use `--aperture 0`
+for a pinhole camera or a value such as `--aperture 0.06` for a shallow depth
+of field. For stills, omitting `--focus-dist` uses autofocus. Both settings
+are available in config and are forwarded by `spin_stills.py` to each frame.
+
+On gem shots, opening the aperture softens internal reflections as well as the
+backdrop. In the gem test, aperture 0.09 reduced measured edge sharpness by
+about 13%, with little visible change to the textureless grey backdrop.
+
+Pass `--animate` to render a scene's `[animation.orbit]` turntable.
 Use `--frames N` with `--animate` to render only the first N frames.
 
 ## Controls

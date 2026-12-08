@@ -17,7 +17,6 @@
 //! denoise    = 1.0          # needs --features denoise
 //! exposure   = 1.15
 //! firefly_clamp = 8.0
-//! vignette   = 0.25
 //! ```
 
 use serde::Deserialize;
@@ -53,8 +52,6 @@ pub struct RenderConfig {
     pub firefly_clamp:   Option<f32>,
     pub aperture:        Option<f32>,
     pub focus_dist:      Option<f32>,
-    pub vignette:        Option<f32>,
-    pub distortion:      Option<f32>,
     pub frames:          Option<u32>,
     pub spin:            Option<f32>,
     pub spectral_bundles: Option<u32>,
@@ -139,8 +136,6 @@ impl RenderConfig {
         if let Some(v) = self.firefly_clamp    { r.firefly.clamp = v; }
         if let Some(v) = self.aperture         { r.aperture = Some(v); }
         if let Some(v) = self.focus_dist       { r.focus_dist = Some(v); }
-        if let Some(v) = self.vignette         { r.vignette = v.clamp(0.0, 1.0); }
-        if let Some(v) = self.distortion       { r.distortion = v.clamp(0.0, 1.0); }
         if let Some(v) = self.frames           { r.frames = Some(v); }
         if let Some(v) = self.spin             { r.spin = Some(v); }
         if let Some(v) = self.spectral_bundles { r.spectral_bundles = v.clamp(1, 8); }
@@ -197,8 +192,6 @@ mod tests {
             firefly_clamp = 12.0
             aperture = 0.04
             focus_dist = 5.0
-            vignette = 0.3
-            distortion = 0.02
             frames = 1
             spin = 30.0
         "#;
@@ -219,7 +212,7 @@ mod tests {
         assert_eq!(r.caustic_min_photons, 16_000_000);
         assert!((r.firefly.clamp - 12.0).abs() < 1e-6);
         assert!((r.aperture.unwrap() - 0.04).abs() < 1e-6);
-        assert!((r.vignette - 0.3).abs() < 1e-6);
+        assert_eq!(r.focus_dist, Some(5.0));
         assert_eq!(r.frames, Some(1));
         assert!((r.spin.unwrap() - 30.0).abs() < 1e-6);
     }

@@ -42,7 +42,7 @@ use renderer::{Background, PixelSampling, gem_sampling_mask, render_tiles};
 use renderer::render_aux_pass;
 use scene::SceneData;
 use photon::{PhotonMaps, PhotonSourceId};
-use output::{to_rgb_u32, save_png, save_pfm, apply_optics, ToneMapper};
+use output::{to_rgb_u32, save_png, save_pfm, ToneMapper};
 
 use winit::{
     dpi::PhysicalSize,
@@ -146,8 +146,6 @@ pub(crate) struct RenderArgs {
     pub(crate) firefly:    FireflyConfig,
     pub(crate) aperture:   Option<f32>,
     pub(crate) focus_dist: Option<f32>,
-    pub(crate) vignette:   f32,
-    pub(crate) distortion: f32,
     pub(crate) samples:    Option<u32>,
     pub(crate) gem_sampling: Option<GemSampling>,
     pub(crate) width:      u32,
@@ -195,8 +193,6 @@ impl Default for RenderArgs {
             firefly:         FireflyConfig::default(),
             aperture:        None,
             focus_dist:      None,
-            vignette:        0.0,
-            distortion:      0.0,
             samples:         None,
             gem_sampling:    None,
             width:           WIDTH,
@@ -291,15 +287,12 @@ fn print_render_help() {
     println!("  --width  <n>         Output width in pixels (default: {WIDTH})");
     println!("  --height <n>         Output height in pixels (default: {HEIGHT})");
     println!("  --spin <deg>         Set the gem rotation for a still");
+    println!("  --aperture <f> / --focus-dist <f>  Set aperture and focus distance");
     println!("  --animate            Render the scene's [animation] block (stills are the default)");
     println!("  --frames <n>         With --animate, cap the animation to its first N frames");
     println!("  --help, -h           Show render help");
     println!();
     println!("Settings precedence: built-in defaults < renderer.toml (or --config PATH) < --preset NAME < CLI flags.");
-    println!();
-    println!("CAMERA OPTICS");
-    println!("  --aperture <f> / --focus-dist <f>  Set aperture and focus distance");
-    println!("  --vignette <f> / --distortion <k>  Set vignette strength and lens distortion");
     println!();
     println!("IMAGE QUALITY OVERRIDES");
     println!("  --samples <n>        Samples per pixel (default: scene maximum; with --adaptive, the hard SPP cap)");
@@ -449,8 +442,6 @@ fn parse_render_args() -> Result<RenderArgs, String> {
             "--firefly"       => r.firefly.clamp = val!().parse::<f32>().map_err(|e| format!("--firefly: {e}"))?,
             "--aperture"      => r.aperture   = Some(val!().parse::<f32>().map_err(|e| format!("--aperture: {e}"))?),
             "--focus-dist"    => r.focus_dist = Some(val!().parse::<f32>().map_err(|e| format!("--focus-dist: {e}"))?),
-            "--vignette"      => r.vignette   = val!().parse::<f32>().map_err(|e| format!("--vignette: {e}"))?.clamp(0.0, 1.0),
-            "--distortion"    => r.distortion = val!().parse::<f32>().map_err(|e| format!("--distortion: {e}"))?.clamp(0.0, 1.0),
             "--frames"    => r.frames = Some(val!().parse::<u32>().map_err(|e| format!("--frames: {e}"))?),
             "--spin"      => r.spin = Some(val!().parse::<f32>().map_err(|e| format!("--spin: {e}"))?),
             "--denoise"    => {
@@ -655,8 +646,6 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         ("firefly", Some(args.firefly.clamp)),
         ("aperture", args.aperture),
         ("focus-dist", args.focus_dist),
-        ("vignette", Some(args.vignette)),
-        ("distortion", Some(args.distortion)),
     ] {
         if value.is_some_and(|v| !v.is_finite()) {
             return Err(format!("--{name} must be finite"));
@@ -736,9 +725,6 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         println!("Camera:     aperture {:.4}  focus {:.4} (CLI override)",
                  args.aperture.unwrap_or(scene.cam_init.aperture),
                  args.focus_dist.unwrap_or(scene.cam_init.focus_dist));
-    }
-    if args.vignette > 0.0 || args.distortion > 0.0 {
-        println!("Optics:     vignette {:.3}  barrel {:.3}", args.vignette, args.distortion);
     }
     if args.no_photon_map { println!("Photon map: off"); }
     else if !args.photon_clamp { println!("Photon power clamp: off"); }
@@ -899,8 +885,8 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         }
 
         // ── Frame output ───────────────────────────────────────────────────
-        // Preserve pre-optics, pre-tonemapping radiance for quantitative image
-        // comparisons. Adaptive pixels are divided by their own sample counts.
+        // Preserve raw linear radiance for quantitative image comparisons.
+        // Normalize each pixel by its own sample count.
         let raw: Vec<Color> = accumulator.iter().zip(&pixel_samples)
             .map(|(&color, &count)| color / count.max(1) as f32)
             .collect();
@@ -957,7 +943,6 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         let frame = raw;
 
         // Both paths use per-pixel-normalized radiance, so save with samples=1.
-        let frame = apply_optics(&frame, args.width, args.height, args.vignette, args.distortion);
         save_png(&frame, 1, None, scene.name, args.width, args.height, args.exposure,
                  args.tonemapper, Some(actual_spp), Some(&frame_path))?;
     }
