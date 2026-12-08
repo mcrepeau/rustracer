@@ -123,50 +123,23 @@ pub fn spectral_to_rgb(lambda: f32) -> Color {
 // fire reads as a balanced rainbow like in jewelry photography.
 
 static FIRE_NORMS: OnceLock<[f32; 3]> = OnceLock::new();
-/// Exponent applied to ȳ(λ) in the fire tint (default 0.5 = square-root
-/// luminance). Sweepable via the FIRE_LUMA_POW env var: 0.0 = full rainbow
-/// fire (more violet sparkle), 1.0 = whitest fire.
-fn fire_luma_pow() -> f32 {
-    static P: OnceLock<f32> = OnceLock::new();
-    *P.get_or_init(|| {
-        std::env::var("FIRE_LUMA_POW").ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.5_f32)
-            .clamp(0.0_f32, 1.0)
-    })
-}
+/// Apply square-root photopic weighting to the fire tint.
+const FIRE_LUMA_POW: f32 = 0.5;
 /// Floor for the luminance weight so deep violet is dimmed, not erased.
 const FIRE_LUMA_FLOOR: f32 = 0.08;
+/// Blend toward the tint's luminance. Chosen to soften the violet cast
+/// while retaining colored flashes in the LG702531654 test renders.
+const FIRE_DESAT: f32 = 0.6;
 
-/// Desaturate the fire tint toward its own luminance: 0 = full spectral hue,
-/// 1 = achromatic. Default 0.6 (measured on LG702531654 final renders: 0.5 still
-/// leaves a faint lavender cast on the crown, 0.6 removes it while keeping
-/// discrete fire flashes, 0.8+ reads as plain glass). Read once from the
-/// FIRE_DESAT env var so the amount can be swept without recompiling.
-/// Per-channel renormalisation in `fire_norms` keeps E_lambda[fire] = (1,1,1)
-/// for any value.
-fn fire_desat() -> f32 {
-    static D: OnceLock<f32> = OnceLock::new();
-    *D.get_or_init(|| {
-        std::env::var("FIRE_DESAT").ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.6_f32)  // default 0.6: keeps discrete fire flashes, removes the violet cast (0 = full hue, 1 = achromatic)
-            .clamp(0.0_f32, 1.0_f32)
-    })
-}
-
-/// Luminance-weighted CMF colour at CIE (x,y,z), optionally desaturated toward
-/// its own luminance. This is the un-normalised fire tint.
+/// Luminance-weighted CMF colour at CIE (x,y,z), desaturated toward its
+/// own luminance. This is the un-normalised fire tint.
 fn fire_color(x: f32, y: f32, z: f32) -> [f32; 3] {
-    let w = y.powf(fire_luma_pow()).max(FIRE_LUMA_FLOOR);
+    let w = y.powf(FIRE_LUMA_POW).max(FIRE_LUMA_FLOOR);
     let [r, g, b] = xyz_to_srgb_clamped(x, y, z);
     let mut c = [r * w, g * w, b * w];
-    let d = fire_desat();
-    if d > 0.0 {
-        let lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        for ch in c.iter_mut() {
-            *ch = *ch * (1.0 - d) + lum * d;
-        }
+    let lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    for ch in &mut c {
+        *ch = *ch * (1.0 - FIRE_DESAT) + lum * FIRE_DESAT;
     }
     c
 }

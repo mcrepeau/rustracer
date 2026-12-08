@@ -317,7 +317,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for i in 0..720 {
             let a = i as f32 * PI / 360.0;
-            let r = Ray::new_at_time(Point3::new(0.0, y, 0.0), Vec3::new(a.cos(), 0.0, a.sin()), 0.0);
+            let r = Ray::new(Point3::new(0.0, y, 0.0), Vec3::new(a.cos(), 0.0, a.sin()));
             if let Some(rec) = d.hit(&r, 0.001, f32::INFINITY) {
                 for (idx, (pn, _)) in d.planes.iter().enumerate() {
                     // exit normals come back face-forward (negated for interior rays)
@@ -343,7 +343,7 @@ mod tests {
         let mut dmax = 0.0f32;
         for i in 0..720 {
             let a = i as f32 * PI / 360.0;
-            let r = Ray::new_at_time(Point3::new(0.0, 0.0, 0.0), Vec3::new(a.cos(), 0.0, a.sin()), 0.0);
+            let r = Ray::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(a.cos(), 0.0, a.sin()));
             if let Some(rec) = d.hit(&r, 0.001, f32::INFINITY) {
                 let dist = (rec.p - Point3::new(0.0, 0.0, 0.0)).length();
                 dmin = dmin.min(dist);
@@ -368,7 +368,7 @@ mod tests {
             let mut dmax = 0.0f32;
             for i in 0..1440 {
                 let a = i as f32 * PI / 720.0;
-                let r = Ray::new_at_time(Point3::new(0.0, 0.0, 0.0), Vec3::new(a.cos(), 0.0, a.sin()), 0.0);
+                let r = Ray::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(a.cos(), 0.0, a.sin()));
                 if let Some(rec) = d.hit(&r, 0.001, f32::INFINITY) {
                     let dist = (rec.p - Point3::new(0.0, 0.0, 0.0)).length();
                     dmin = dmin.min(dist);

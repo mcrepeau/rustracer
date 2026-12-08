@@ -56,15 +56,15 @@ impl Hittable for UniformScale {
 
     fn light_area(&self) -> f32 { self.object.light_area() * self.factor * self.factor }
 
-    fn pdf_value(&self, origin: Point3, dir: Vec3, time: f32) -> f32 {
+    fn pdf_value(&self, origin: Point3, dir: Vec3) -> f32 {
         // Solid angle is invariant under uniform scale when the origin scales too:
         // dist^2/(cos*area) is unchanged, and CDF weights keep their ratios.
-        self.object.pdf_value((1.0 / self.factor) * origin, dir, time)
+        self.object.pdf_value((1.0 / self.factor) * origin, dir)
     }
 
-    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore, time: f32) -> Vec3 {
+    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore) -> Vec3 {
         // World direction to a scaled sample point equals the local direction.
-        self.object.pdf_generate((1.0 / self.factor) * origin, rng, time)
+        self.object.pdf_generate((1.0 / self.factor) * origin, rng)
     }
 
     fn bounding_box(&self) -> Option<Aabb> {
@@ -120,12 +120,12 @@ impl Hittable for Translate {
 
     fn light_area(&self) -> f32 { self.object.light_area() }
 
-    fn pdf_value(&self, origin: Point3, dir: Vec3, time: f32) -> f32 {
-        self.object.pdf_value(origin - self.offset, dir, time)
+    fn pdf_value(&self, origin: Point3, dir: Vec3) -> f32 {
+        self.object.pdf_value(origin - self.offset, dir)
     }
 
-    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore, time: f32) -> Vec3 {
-        self.object.pdf_generate(origin - self.offset, rng, time)
+    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore) -> Vec3 {
+        self.object.pdf_generate(origin - self.offset, rng)
     }
 
     fn bounding_box(&self) -> Option<Aabb> {
@@ -273,13 +273,13 @@ impl Hittable for Rotate {
 
     fn light_area(&self) -> f32 { self.object.light_area() }
 
-    fn pdf_value(&self, origin: Point3, dir: Vec3, time: f32) -> f32 {
+    fn pdf_value(&self, origin: Point3, dir: Vec3) -> f32 {
         // Rotation preserves solid angles; map origin/dir into object space.
-        self.object.pdf_value(mat_apply_t(&self.fwd, origin), mat_apply_t(&self.fwd, dir), time)
+        self.object.pdf_value(mat_apply_t(&self.fwd, origin), mat_apply_t(&self.fwd, dir))
     }
 
-    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore, time: f32) -> Vec3 {
-        let d_local = self.object.pdf_generate(mat_apply_t(&self.fwd, origin), rng, time);
+    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore) -> Vec3 {
+        let d_local = self.object.pdf_generate(mat_apply_t(&self.fwd, origin), rng);
         mat_apply(&self.fwd, d_local)
     }
 

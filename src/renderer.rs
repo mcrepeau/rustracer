@@ -420,7 +420,7 @@ fn area_light_pdf_for_hit(lights: &HittableList, ray: &Ray, hit: &crate::hittabl
     if sampled_endpoint.is_some_and(|light_hit| {
         light_hit.t == hit.t && std::ptr::addr_eq(light_hit.mat, hit.mat)
     }) {
-        lights.pdf_value(ray.origin, ray.direction, ray.time)
+        lights.pdf_value(ray.origin, ray.direction)
     } else {
         0.0
     }
@@ -804,7 +804,7 @@ fn ray_color_with_state<const RECORD_CAUSTICS: bool>(r: &Ray, world: &dyn Hittab
                             let p_sun      = 1.0 / sun_solid_angle();
                             let sun_u      = sun_dir.unit();
                             let sun_sample = sample_sun_cone(sun_u, COS_SUN_MAX, rng);
-                            let sun_shadow = Ray::new_at_time(rec.p, sun_sample, ray.time);
+                            let sun_shadow = Ray::new(rec.p, sun_sample);
                             let tr = world.transmittance(&sun_shadow, 0.001, f32::INFINITY);
                             if tr > 0.0 {
                                 let brdf_cos = rec.mat.specular_brdf_cos(&ray, &rec, sun_sample);
@@ -920,9 +920,9 @@ fn ray_color_with_state<const RECORD_CAUSTICS: bool>(r: &Ray, world: &dyn Hittab
                     // proposal for its own endpoint.
                     let cpdf = CosinePdf::new(rec.mat.shading_normal(&rec));
                     if !lights.objects.is_empty() {
-                        let lpdf      = HittablePdf::new(lights, rec.p, ray.time);
+                        let lpdf      = HittablePdf::new(lights, rec.p);
                         let light_dir = lpdf.generate(rng);
-                        let shadow    = Ray::new_at_time(rec.p, light_dir, ray.time);
+                        let shadow    = Ray::new(rec.p, light_dir);
                         if let Some(lrec) = lights.hit(&shadow, 0.001, f32::INFINITY) {
                             let tr = world.transmittance(&shadow, 0.001, lrec.t * (1.0 - 1e-4));
                             if tr > 0.0 && light_dir.dot(rec.normal) > 0.0 {
@@ -945,7 +945,7 @@ fn ray_color_with_state<const RECORD_CAUSTICS: bool>(r: &Ray, world: &dyn Hittab
                         if sun_dir.y > 0.0 {
                             let sun_u      = sun_dir.unit();
                             let sun_sample = sample_sun_cone(sun_u, COS_SUN_MAX, rng);
-                            let sun_shadow = Ray::new_at_time(rec.p, sun_sample, ray.time);
+                            let sun_shadow = Ray::new(rec.p, sun_sample);
                             let tr = world.transmittance(&sun_shadow, 0.001, f32::INFINITY);
                             if tr > 0.0 && sun_sample.dot(rec.normal) > 0.0 {
                                 let brdf = rec.mat.scattering_pdf(&ray, &rec, &sun_shadow);
@@ -966,7 +966,7 @@ fn ray_color_with_state<const RECORD_CAUSTICS: bool>(r: &Ray, world: &dyn Hittab
                     if let Some(em) = background.env() {
                         let (env_dir, env_pdf) = em.sample_dir(rng);
                         if env_pdf > 0.0 {
-                            let shadow = Ray::new_at_time(rec.p, env_dir, ray.time);
+                            let shadow = Ray::new(rec.p, env_dir);
                             let tr = world.transmittance(&shadow, 0.001, f32::INFINITY);
                             if tr > 0.0 && env_dir.dot(rec.normal) > 0.0 {
                                 let brdf = rec.mat.scattering_pdf(&ray, &rec, &shadow);
@@ -1148,8 +1148,6 @@ pub(crate) fn gem_sampling_mask(
 
 /// Render one sample pass into `scratch` in parallel.
 /// `done` marks pixels that already reached their sample budget or converged.
-/// `frame_time`: animation time window [t0, t1) for this frame's motion blur;
-/// `None` keeps the previous behaviour (uniform time over [0, 1)).
 #[allow(clippy::too_many_arguments)]
 pub fn render_tiles(
     scratch:     &mut [Color],
@@ -1164,7 +1162,6 @@ pub fn render_tiles(
     lights:      &HittableList,
     bg_scale:    f32,
     photon_map:  Option<&PhotonMaps>,
-    frame_time:  Option<(f32, f32)>,
     bundle_k:    u32,
     seed:        u64,
     caustic_scratch: Option<&mut [Color]>,
@@ -1241,10 +1238,6 @@ pub fn render_tiles(
             // without adding photons only increases caustic variance.
             let pm_scale = 1.0;
             let mut cam_ray = camera.get_ray(u, v, &mut rng);
-            // Animation frames blur over their own time slice [t0, t1), not [0, 1).
-            if let Some((t0, t1)) = frame_time {
-                cam_ray.time = t0 + rng.gen::<f32>() * (t1 - t0);
-            }
             // Sample a hero wavelength uniformly over the visible spectrum.
             cam_ray.wavelength = rng.gen_range(380.0_f32..700.0);
             if let Some(row) = caustic_row.as_deref_mut() {
@@ -1318,7 +1311,7 @@ mod adaptive_sampling_tests {
             // The old 64×64 row-major grid sampled only the dark half here.
             render_tiles(
                 &mut scratch, Some(&converged), i, PixelSampling::Progressive, 1, 1, &camera, &world,
-                &background, &lights, 1.0, None, None, 1, 7, None,
+                &background, &lights, 1.0, None, 1, 7, None,
             );
             accumulate_sample(&mut acc, &scratch, &mut count, &mut variance, &converged, &firefly, None);
         }

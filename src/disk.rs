@@ -132,7 +132,7 @@ impl Hittable for Disk {
         if self.mat.is_emissive() { self.area } else { 0.0 }
     }
 
-    fn pdf_value(&self, origin: Point3, dir: Vec3, _time: f32) -> f32 {
+    fn pdf_value(&self, origin: Point3, dir: Vec3) -> f32 {
         let r = Ray::new(origin, dir);
         let Some(rec) = self.hit(&r, 0.001, f32::INFINITY) else { return 0.0; };
         let dist2 = (rec.p - origin).length_squared();
@@ -141,7 +141,7 @@ impl Hittable for Disk {
         dist2 / (cos_theta * self.area)
     }
 
-    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore, _time: f32) -> Vec3 {
+    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore) -> Vec3 {
         // Uniform point in the disk: r = R*sqrt(u), theta = 2*pi*v.
         let r     = self.radius * rng.gen::<f32>().sqrt();
         let theta = 2.0 * std::f32::consts::PI * rng.gen::<f32>();

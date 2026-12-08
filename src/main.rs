@@ -81,7 +81,7 @@ fn bench_scene(scene: &SceneData, scratch: &mut Vec<Color>, samples: u32) -> Dur
     let strata = compute_strata(samples);
     let t0 = Instant::now();
     for s in 0..samples {
-        render_tiles(scratch, None, s, PixelSampling::Fixed(strata), WIDTH, HEIGHT, &camera, world, &scene.background, &scene.lights, 1.0, scene.photon_map.as_deref(), None, 1, 0, None);
+        render_tiles(scratch, None, s, PixelSampling::Fixed(strata), WIDTH, HEIGHT, &camera, world, &scene.background, &scene.lights, 1.0, scene.photon_map.as_deref(), 1, 0, None);
     }
     t0.elapsed()
 }
@@ -495,7 +495,7 @@ fn write_caustic_probe_grid(
         for ix in 0..nx {
             let x = grid.xmin + ix as f32 * grid.spacing;
             let origin = vec3::Point3::new(x, grid.y + 1e-3, z);
-            let ray = ray::Ray::new_at_time(origin, Vec3::new(0.0, -1.0, 0.0), 0.0);
+            let ray = ray::Ray::new(origin, Vec3::new(0.0, -1.0, 0.0));
             let Some(hit) = scene.world.hit(&ray, 1e-5, f32::INFINITY) else { continue; };
 
             // Keep samples whose first hit near the probe height is a receiver.
@@ -826,12 +826,6 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         let mut done          = vec![false; n_px];
         let mut n_converged   = 0usize;
         // ── Render loop ───────────────────────────────────────────────────────
-        // Animation: each frame motion-blurs over its own slice of the timeline
-        // [frame/fps, (frame+1)/fps), not over the whole [0, 1) range.
-        let frame_time = animation.as_ref().map(|a| {
-            let t0 = frame_idx as f32 / a.fps;
-            (t0, t0 + 1.0 / a.fps)
-        });
         let mut s = 0u32;
         loop {
             // Hard SPP cap in both modes. In adaptive mode this is --samples (or
@@ -852,7 +846,7 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
                          scene.world.as_ref(), &scene.background,
                          &scene.lights, 1.0,
                          scene.photon_map.as_deref(),
-                         frame_time, args.spectral_bundles, args.seed,
+                         args.spectral_bundles, args.seed,
                          caustic_buffers.as_mut().map(|(_, scratch)| scratch.as_mut_slice()));
 
             accumulate_sample(&mut accumulator, &scratch,
@@ -1607,7 +1601,7 @@ fn main() {
                     let sampling = if adaptive_on { PixelSampling::Progressive } else { PixelSampling::Fixed(strata) };
                     render_tiles(&mut scratch, conv_mask, samples, sampling, win_w, win_h, &camera,
                                  scene.world.as_ref(), &scene.background, &scene.lights, bg_scale,
-                                 pm, None, spectral_bundles, 0, None);
+                                 pm, spectral_bundles, 0, None);
 
                     accumulate_sample(&mut accumulator, &scratch,
                                       &mut pixel_samples, &mut var_m2, &adap_conv, &firefly, None);

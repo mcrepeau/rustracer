@@ -315,8 +315,7 @@ Use `--frames N` with `--animate` to render only the first N frames.
 - **`report_to_toml.py`** — turns an IGI/GIA grading-report PDF into a renderable `scenes/<report>.toml`
   (stdlib only; see "From a grading-report PDF" below):
   `py report_to_toml.py 625469899.pdf [--env assets/studio_kontrast_04_8k.hdr] [--material X] [--cut Y] [--gap-mm 0.0] [--no-chart] [--lights] [--grey] [--no-caustics] [--no-animation]`
-- **`spin_stills.py`** — renders a gem-rotation still series (one crisp still per `--spin <deg>`,
-  no motion blur, camera fixed):
+- **`spin_stills.py`** — renders a gem-rotation series with one still per `--spin <deg>` and a fixed camera:
   `py spin_stills.py scenes/625469899.toml [-n 96] [-o out/] [--preset final --width 1280 --height 720] [--tonemapper agx|aces] [--exposure f] [--spectral-bundles K] [--firefly f] [--dry-run]`
 
 ## Features
@@ -329,14 +328,14 @@ Path tracing works by sending many rays from the camera into the scene. Each ray
 - **Next-event estimation (NEE) with MIS** — at each diffuse bounce, shadow rays are cast directly toward area lights, the sun, and the env map. Contributions are combined with the MIS **power heuristic (β = 2)** over all strategies (`wᵢ = pᵢ² / Σpⱼ²`), which partitions unity exactly; emission is never double-counted with NEE.
 - **Cosine-weighted hemisphere sampling** for diffuse indirect bounces — samples are biased toward directions that contribute more energy, reducing variance without introducing bias
 - **Depth of field** — rays are scattered across a simulated lens aperture, producing realistic out-of-focus blur. Bokeh shape is controlled by a configurable blade count.
-- **Motion blur** - in animated scenes, each frame's rays are jittered over that frame's own time slice [t, t+1/fps); only time-varying elements are affected, so static TOML scenes render crisp stills
+- **Camera animation** — orbit and keyframe animations evaluate the camera once per frame against the static scene.
 
 ### Spectral rendering
 
 Most path tracers work entirely in RGB — red, green, and blue channels. This tracer optionally goes further by simulating actual wavelengths of light, which enables physically correct phenomena that RGB cannot reproduce.
 
 - **Hero-wavelength spectral rendering** — one wavelength λ (between 380 and 700 nm) is sampled per camera ray and tracked through all bounces. The final colour is reconstructed using the CIE 1931 colour matching functions.
-- **SpectralDielectric** — glass whose refractive index depends on wavelength (Cauchy equation: `n(λ) = B + C/λ²`). Different colours bend by different amounts, and at the first dispersive *refraction* the luminance-weighted CMF tint `spectral_fire_rgb(λ)` is folded into the throughput (applied once per path; external Fresnel reflection stays white), producing chromatic aberration, diamond fire, and rainbow caustics. The tint is weighted by ȳ(λ)^0.5 so violet fire is dimmer than green/yellow — dispersed white light stays white on average but reads as a balanced rainbow, not purple. Gem presets use physical constants (diamond nD 2.417, nF−nC ≈ 0.044). The fire tint is desaturated 60% toward its own luminance by default (`FIRE_DESAT` env var, 0–1; sweep without recompiling) so dispersed white light stays white on average and the caustic under the culet is neutral instead of lavender, while fine fire remains. Measured on LG702531654: 0.5 leaves a faint violet crown cast, 0.6 is the sweet spot, 0.8+ reads as plain glass.
+- **SpectralDielectric** — glass whose refractive index depends on wavelength (Cauchy equation `n(λ) = B + C/λ²`). Different colours bend by different amounts. The first dispersive refraction applies the luminance-weighted CMF tint `spectral_fire_rgb(λ)` to produce chromatic aberration, diamond fire, and rainbow caustics. External Fresnel reflection stays white. The tint uses square-root photopic weighting to dim violet relative to green and yellow. Per-channel normalization keeps dispersed white light neutral on average. Gem presets use physical constants (diamond nD 2.417, nF−nC ≈ 0.044). The tint blends 60% toward its own luminance, a value chosen on LG702531654 to soften the violet cast while preserving coloured flashes.
 - **SpectralMetal** — conductor Fresnel reflectance computed from measured IOR data (Johnson & Christy 1972) for gold, copper, and silver.
 
 ### Acceleration
@@ -470,7 +469,7 @@ exactly the still shot (full 360-degree orbit, 96 frames at 24 fps; opt in with 
 `--cut`, `--gap-mm`, `--no-chart`, `--lights`, `--no-caustics`, `--no-animation`. Unparseable fields produce warnings,
 never a broken file.
 
-Gem-rotation still series (static `spin` per still — crisp, no motion blur, camera fixed;
+Gem-rotation still series (static `spin` per still with a fixed camera;
 the `[animation.orbit]` block above is the camera turntable instead):
 
 ```sh
@@ -509,3 +508,4 @@ photon map work, OIDN experiments, tonemapping choices) lives in
 | `FIREFLY_ABS_FLOOR` | `src/main.rs` | `1.0` | Absolute floor for the clamp threshold in linear max-channel units; protects early bright samples while the running mean is near zero. |
 | `FIRE_LUMA_POW` | `src/spectrum.rs` | `0.5` | Exponent applied to the photopic luminance ȳ(λ) in the `spectral_fire_rgb` dispersion tint. Higher (→1.0) dims violet/blue fire harder so the gem reads warmer/whiter; lower (→0.0) gives full rainbow fire with more blue/violet sparkle. The tint stays per-channel normalised, so white light is white on average at any value. |
 | `FIRE_LUMA_FLOOR` | `src/spectrum.rs` | `0.08` | Floor for the ȳ(λ)^`FIRE_LUMA_POW` weight so deep violet (380–420 nm) is dimmed, not erased, in the fire tint. |
+| `FIRE_DESAT` | `src/spectrum.rs` | `0.6` | Fraction of the fire tint blended toward its own luminance before per-channel normalization. |

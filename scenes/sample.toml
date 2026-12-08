@@ -196,5 +196,4 @@ color  = [6.0, 6.0, 6.0]
 # Render animation: cargo run --release -- --render --scene scenes/sample.toml --animate --preset final \
 #              --width 1280 --height 720 --output frames
 # Stills: the default; omit --animate (then --output is a single file, not a directory).
-# The BVH and photon map are built once and reused across frames; each frame
-# motion-blurs over its own 1/fps time slice.
+# The camera is evaluated once per frame. The BVH and photon map are reused.

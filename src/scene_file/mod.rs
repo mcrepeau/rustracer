@@ -24,8 +24,7 @@ pub fn load(path: &str) -> Result<SceneData, String> {
 
 /// Like `load`, but overrides every [[gems]] `spin` (static rotation about the
 /// gem's own vertical axis, degrees).  Used by `--spin <deg>` to render a series
-/// of crisp stills with the gem rotated: static placement, no motion blur, the
-/// camera never moves.
+/// of stills with a fixed camera and a different gem rotation in each still.
 pub fn load_with(path: &str, gem_spin: Option<f32>) -> Result<SceneData, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {path}: {e}"))?;

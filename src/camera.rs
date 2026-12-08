@@ -51,10 +51,9 @@ impl Camera {
             self.lens_radius * Vec3::random_in_unit_disk(rng)
         };
         let offset = self.u * rd.x + self.v * rd.y;
-        Ray::new_at_time(
+        Ray::new(
             self.origin + offset,
             self.lower_left + s*self.horizontal + t*self.vertical - self.origin - offset,
-            rng.gen::<f32>(),
         )
     }
 }

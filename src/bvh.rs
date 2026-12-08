@@ -576,7 +576,7 @@ impl Hittable for BvhTree {
 
     fn light_area(&self) -> f32 { self.light_total }
 
-    fn pdf_value(&self, origin: Point3, dir: Vec3, time: f32) -> f32 {
+    fn pdf_value(&self, origin: Point3, dir: Vec3) -> f32 {
         if self.light_total <= 0.0 { return 0.0; }
         let r = Ray::new(origin, dir);
         let Some((_, idx)) = self.hit_index(&r, 0.001, f32::INFINITY) else { return 0.0; };
@@ -584,17 +584,17 @@ impl Hittable for BvhTree {
         let w = if idx == 0 { self.light_prefix[0] }
                 else { self.light_prefix[idx] - self.light_prefix[idx - 1] };
         if w <= 0.0 { return 0.0; }
-        (w / self.light_total) * self.objects[idx].pdf_value(origin, dir, time)
+        (w / self.light_total) * self.objects[idx].pdf_value(origin, dir)
     }
 
-    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore, time: f32) -> Vec3 {
+    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore) -> Vec3 {
         if self.light_total <= 0.0 || self.light_prefix.is_empty() {
             return Vec3::new(1.0, 0.0, 0.0);
         }
         // Inverse CDF over leaf areas, then let the leaf sample toward itself.
         let target = rng.gen::<f32>() * self.light_total;
         let idx = self.light_prefix.partition_point(|&p| p < target).min(self.objects.len() - 1);
-        self.objects[idx].pdf_generate(origin, rng, time)
+        self.objects[idx].pdf_generate(origin, rng)
     }
 
     fn bounding_box(&self) -> Option<Aabb> {
@@ -654,8 +654,8 @@ mod tests {
         let mut saw_left = false;
         let mut saw_right = false;
         for _ in 0..4000 {
-            let d   = bvh.pdf_generate(origin, &mut rng, 0.0);
-            let pdf = bvh.pdf_value(origin, d, 0.0);
+            let d   = bvh.pdf_generate(origin, &mut rng);
+            let pdf = bvh.pdf_value(origin, d);
             assert!(pdf > 0.0, "generated direction must have positive pdf, got {pdf}");
             // pdf must equal (leaf area / total) * tri pdf = 0.5/1.0 * dist^2/(cos*0.5)
             if d.x > 0.1 { saw_right = true; } else { saw_left = true; }
@@ -664,9 +664,9 @@ mod tests {
 
         // Direction hitting the non-emissive sphere -> pdf 0.
         let to_sphere = (Point3::new(0.0, 5.0, 0.0) - origin).unit();
-        assert_eq!(bvh.pdf_value(origin, to_sphere, 0.0), 0.0);
+        assert_eq!(bvh.pdf_value(origin, to_sphere), 0.0);
         // Direction missing everything -> 0.
-        assert_eq!(bvh.pdf_value(origin, Vec3::new(0.0, 0.0, -1.0), 0.0), 0.0);
+        assert_eq!(bvh.pdf_value(origin, Vec3::new(0.0, 0.0, -1.0)), 0.0);
     }
 
     #[test]
@@ -676,7 +676,7 @@ mod tests {
         let bvh = BvhTree::from_list(list);
         assert_eq!(bvh.light_area(), 0.0);
         let origin = Point3::new(0.0, 0.0, -5.0);
-        assert_eq!(bvh.pdf_value(origin, Vec3::new(0.0, 0.0, 1.0), 0.0), 0.0);
+        assert_eq!(bvh.pdf_value(origin, Vec3::new(0.0, 0.0, 1.0)), 0.0);
     }
 
     fn unit_sphere_at(center: Point3) -> crate::sphere::Sphere {

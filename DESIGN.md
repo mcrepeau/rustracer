@@ -34,10 +34,9 @@ where possible), and the rejected alternative.
   reflection stays white — Fresnel is nearly achromatic and a reflected ray
   is not dispersed). Averaged over lambda the tint is white per-channel, so
   energy is conserved.
-- `FIRE_DESAT` (env var, default 0.6 in `src/spectrum.rs`) desaturates
-  spectral CMF spikes. History: without it, thin geometry biased renders
-  lavender; the grey-environment probe showed the cast was neutral after the
-  fix, so it stays mild rather than zero.
+- The fire tint uses a fixed photopic exponent of 0.5 and blends 60% toward
+  its luminance. The LG702531654 tests used this blend to soften a violet
+  cast while keeping colored flashes.
 
 ## k-wavelength spectral bundles (`--spectral-bundles k`, default 1)
 
@@ -396,8 +395,8 @@ compared with the analytic mean of 1.0.
   preset, and explicit CLI flags. Shipped presets pin fixed sampling, spectral
   bundles, denoising, firefly clamping, and photon-map settings. A zero denoise
   strength clears any inherited request before the frame output stage.
-- `spin_stills.py` renders one crisp still per `--spin` degree (static gem
-  yaw via `load_with`, no motion blur).
+- Orbit and keyframe animations evaluate the camera once per frame.
+  `spin_stills.py` sets a static gem rotation via `load_with` for each still.
 - `render_qa.py` is a manual artifact linter (black dots, fireflies, hue
   outliers) and grader — it needs scipy and human judgement, and complements
   (not replaces) the planned statistical regression baselines (ROADMAP.md).

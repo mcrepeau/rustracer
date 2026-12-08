@@ -2,8 +2,8 @@
 """spin_stills.py — render a gem-rotation still series with rustracer.
 
 Each frame is ONE crisp still: the gem's static `spin` is set per render via
---spin <deg> (static placement, no motion blur; the camera/chart/env never
-move).  N frames -> angular step 360/N degrees.
+--spin <deg>. The camera, chart, and environment stay fixed.
+N frames -> angular step 360/N degrees.
 
 Usage:
     py spin_stills.py scenes/625469899.toml                 # 96 stills into renders/625469899_spin/

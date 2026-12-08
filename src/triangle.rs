@@ -58,7 +58,7 @@ impl Hittable for Triangle {
         if self.mat.is_emissive() { self.area } else { 0.0 }
     }
 
-    fn pdf_value(&self, origin: Point3, dir: Vec3, _time: f32) -> f32 {
+    fn pdf_value(&self, origin: Point3, dir: Vec3) -> f32 {
         // p_w = p_A * dist^2 / cos(theta)  (same area-to-solid-angle conversion as Quad).
         let r = Ray::new(origin, dir);
         let Some(rec) = self.hit(&r, 0.001, f32::INFINITY) else { return 0.0; };
@@ -68,7 +68,7 @@ impl Hittable for Triangle {
         dist2 / (cos_theta * self.area)
     }
 
-    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore, _time: f32) -> Vec3 {
+    fn pdf_generate(&self, origin: Point3, rng: &mut dyn RngCore) -> Vec3 {
         // Uniform point on the triangle via the square-to-triangle fold.
         let mut r1: f32 = rng.gen();
         let mut r2: f32 = rng.gen();
@@ -173,11 +173,11 @@ mod tests {
         let origin = Point3::new(0.25, 0.25, -5.0);
         let dir    = Vec3::new(0.0, 0.0, 1.0);
         // dist^2 = 25, cos = 1, area = 0.5 -> pdf = 50.
-        let pdf = tri.pdf_value(origin, dir, 0.0);
+        let pdf = tri.pdf_value(origin, dir);
         assert!((pdf - 50.0).abs() < 1e-3, "pdf = {pdf}");
         // Direction missing the triangle -> 0.
-        assert_eq!(tri.pdf_value(origin, Vec3::new(0.0, 0.0, -1.0), 0.0), 0.0);
-        assert_eq!(tri.pdf_value(Point3::new(5.0, 5.0, -5.0), Vec3::new(0.0, 0.0, 1.0), 0.0), 0.0);
+        assert_eq!(tri.pdf_value(origin, Vec3::new(0.0, 0.0, -1.0)), 0.0);
+        assert_eq!(tri.pdf_value(Point3::new(5.0, 5.0, -5.0), Vec3::new(0.0, 0.0, 1.0)), 0.0);
     }
 
     #[test]
@@ -190,9 +190,9 @@ mod tests {
         let origin = Point3::new(0.5, 0.5, -3.0);
         let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
         for _ in 0..2000 {
-            let d = tri.pdf_generate(origin, &mut rng, 0.0);
+            let d = tri.pdf_generate(origin, &mut rng);
             assert!(d.length() > 0.99 && d.length() < 1.01, "generated dir not unit: {d:?}");
-            let pdf = tri.pdf_value(origin, d, 0.0);
+            let pdf = tri.pdf_value(origin, d);
             assert!(pdf > 0.0, "generated direction must have positive pdf");
         }
     }
