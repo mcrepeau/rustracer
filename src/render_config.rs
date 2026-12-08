@@ -83,7 +83,7 @@ pub fn load_preset(name: &str) -> Result<(RenderConfig, String), String> {
     let path = format!("presets/{name}.toml");
     if !Path::new(&path).exists() {
         return Err(format!(
-            "unknown preset '{name}': no file '{path}' (see presets/*.toml, or pass --config PATH)"
+            "unknown preset '{name}': no file '{path}'. See --render --help for shipped presets, or use --config PATH."
         ));
     }
     Ok((load(&path)?, path))

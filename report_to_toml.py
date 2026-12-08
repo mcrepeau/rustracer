@@ -331,9 +331,10 @@ def render_toml(f, args):
         lines.append("# Staging: stone rests on the floor (culet tip + %.6g mm gap); " % args.gap_mm + staging + ";")
     lines.append("# Lighting: %s only" % args.env + (" plus [[lights]] softbox quads (--lights)" if args.lights else "") + ";")
     lines.append("# caustics on. Interactive view:  cargo run --release -- --scene scenes/" + os.path.basename(args.output))
-    lines.append("# Render still:     --render --preset final --width 480 --height 300 --output out.png")
-    lines.append("# Render turntable: --render --animate --preset final --width 1280 --height 720 --output frames")
-    lines.append("#                   (opt in to the [animation.orbit] with --animate)")
+    lines.append("# Preview still:      --render --preset preview --output preview.png")
+    lines.append("# Finished gem still: --render --preset gem-final --output gem.png (build with --features denoise)")
+    if not args.no_animation:
+        lines.append("# Preview turntable:  --render --animate --frames 12 --preset preview --output frames")
     lines.append("# Gem-spin still series:  py spin_stills.py <this file>   (one crisp still per --spin <deg>, no blur)")
     lines.append("")
     lines.append('name = "%s %s"' % (f["report"], f["style"]))

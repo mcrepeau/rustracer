@@ -254,31 +254,52 @@ fn print_controls() {
 
 fn print_help() {
     println!("rustracer — path tracer\n");
-    println!("USAGE:");
+    println!("USAGE");
     println!("  rustracer                      Interactive viewer (default scene: scenes/scene.toml)");
     println!("  rustracer --scene <path.toml>  Interactive viewer for that scene file ([R] reloads)");
-    println!("  rustracer --render [options]   Headless render to PNG");
+    println!("  rustracer --render [options]   Headless still or animation render");
+    println!("  rustracer --render --help      Render examples, presets, and options");
     println!("  rustracer --bench [scene.toml] Performance benchmark (default: scenes/bench.toml)");
     println!("  rustracer --help               Show this message\n");
-    println!("RENDER OPTIONS:");
+    println!("QUICK PREVIEW");
+    println!("  rustracer --render --scene scenes/scene.toml --preset preview --output preview.png");
+}
+
+fn print_render_help() {
+    println!("rustracer --render [options]\n");
+    println!("EVERYDAY RENDERS");
+    println!("  rustracer --render --scene scenes/scene.toml --preset preview --output preview.png");
+    println!("  rustracer --render --scene <gem.toml> --preset gem-final --output gem.png");
+    println!("  rustracer --render --scene <animated.toml> --preset preview --animate --frames 12 --output frames");
+    println!();
+    println!("CHOOSE A PRESET");
+    println!("  preview    Fast framing, pose, and lighting checks");
+    println!("  gem-final  Finished gem stills, with extra sampling and denoising on the gem");
+    println!("  final      General-purpose finished renders, including animations");
+    println!("  reference  Raw, high-sample comparisons for noise and caustics");
+    if !cfg!(feature = "denoise") {
+        println!("  This build renders raw. Build with Cargo's --features denoise for OIDN.");
+    }
+    println!();
+    println!("STILL AND ANIMATION OPTIONS");
     println!("  --scene <path.toml>  Scene file to render (default: scenes/scene.toml, or renderer.toml `scene`)");
     println!("  --config <path.toml> Settings file (default: ./renderer.toml when present)");
-    println!("  --preset <name>      Named settings file presets/<name>.toml: preview, final, gem-final, reference");
-    println!("  --output <path>      Output PNG path (default: auto-generated)");
-    println!("  --width  <n>         Output width  in pixels (default: {WIDTH})");
+    println!("  --preset <name>      Load presets/<name>.toml");
+    println!("  --output <path>      Still image file (default: auto-named), or animation directory (default: .)");
+    println!("  --width  <n>         Output width in pixels (default: {WIDTH})");
     println!("  --height <n>         Output height in pixels (default: {HEIGHT})");
+    println!("  --spin <deg>         Set the gem rotation for a still");
+    println!("  --animate            Render the scene's [animation] block (stills are the default)");
+    println!("  --frames <n>         With --animate, cap the animation to its first N frames");
+    println!("  --help, -h           Show render help");
     println!();
     println!("Settings precedence: built-in defaults < renderer.toml (or --config PATH) < --preset NAME < CLI flags.");
-    println!("Example: rustracer --render --scene scenes/702531654.toml --preset final --output out.png");
     println!();
-    println!("CAMERA AND ANIMATION:");
-    println!("  --spin <deg>         Override every [[gems]] spin for a still image");
-    println!("  --animate            Render the scene animation (stills are the default)");
-    println!("  --frames <n>         With --animate, cap the animation to its first N frames");
+    println!("CAMERA OPTICS");
     println!("  --aperture <f> / --focus-dist <f>  Set aperture and focus distance");
     println!("  --vignette <f> / --distortion <k>  Set vignette strength and lens distortion");
     println!();
-    println!("IMAGE QUALITY:");
+    println!("IMAGE QUALITY OVERRIDES");
     println!("  --samples <n>        Samples per pixel (default: scene maximum; with --adaptive, the hard SPP cap)");
     println!("  --exposure <f>       Exposure multiplier     (default: 1.0)");
     println!("  --tonemapper <name>  agx or aces             (default: agx)");
@@ -289,7 +310,7 @@ fn print_help() {
     println!("  --spectral-bundles <k>  Wavelengths per dispersive path (1-8, default: 1)");
     println!("  --firefly <f>           Firefly clamp (default: 8.0; 0 = off)");
     println!();
-    println!("CAUSTICS:");
+    println!("CAUSTIC OVERRIDES");
     println!("  Set num_photons, gather_radius and source weights in the scene's [caustics] table.");
     println!("  --no-photon-map       Disable the caustic photon map");
     println!("  --no-photon-clamp     Disable photon power clamping");
@@ -297,7 +318,7 @@ fn print_help() {
     println!("  --caustic-radius <r>  Override the gather radius");
     println!("  --caustic-weights <source=w,...|equal>  Override scene weights (e.g. env=4,area:0=2)");
     println!();
-    println!("DIAGNOSTICS:");
+    println!("DIAGNOSTICS");
     println!("  --linear-pfm <path>        Also save raw linear RGB radiance");
     println!("  --caustic-pfm <path>       Also save the mapped caustic contribution as linear RGB");
     println!("  --caustic-source <source>  Use only env, sun, or area:N photons; scene lighting stays intact");
@@ -327,7 +348,7 @@ fn parse_render_args() -> Result<RenderArgs, String> {
         println!("Config: {path}");
     }
     if let Some(pos) = argv.iter().position(|a| a == "--preset") {
-        let name = argv.get(pos + 1).ok_or("--preset requires a value (see presets/*.toml)")?;
+        let name = argv.get(pos + 1).ok_or("--preset requires a name. See --render --help.")?;
         let (cfg, path) = render_config::load_preset(name)?;
         cfg.apply_to(&mut r)?;
         println!("Config: {path}  (preset {name})");
@@ -443,7 +464,7 @@ fn parse_render_args() -> Result<RenderArgs, String> {
                     budget.surroundings_denoise = None;
                 }
             }
-            other => return Err(format!("Unknown flag '{other}'. Run with --help for usage.")),
+            other => return Err(format!("Unknown flag '{other}'. Run with --render --help for usage.")),
         }
     }
     Ok(r)
@@ -1121,13 +1142,23 @@ fn spawn_denoiser(
 // ── Main loop ─────────────────────────────────────────────────────────────────
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    let mode = args.next();
+    match mode.as_deref() {
+        Some("--help" | "-h") => { print_help(); return; }
+        Some("--render") if args.any(|arg| matches!(arg.as_str(), "--help" | "-h")) => {
+            print_render_help();
+            return;
+        }
+        _ => {}
+    }
+
     rayon::ThreadPoolBuilder::new()
         .stack_size(2 * 1024 * 1024)
         .build_global()
         .unwrap();
-    match std::env::args().nth(1).as_deref() {
+    match mode.as_deref() {
         Some("--bench")  => { run_bench(); return; }
-        Some("--help") | Some("-h") => { print_help(); return; }
         Some("--render") => {
             if let Err(e) = parse_render_args().and_then(run_render) {
                 eprintln!("Error: {e}");

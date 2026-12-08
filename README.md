@@ -4,6 +4,38 @@ A physically-based path tracer built in Rust. It simulates how light actually be
 
 **Scenes are TOML files.** There are no built-in scenes: the viewer, `--render`, and `--bench` all load a scene file (`scenes/scene.toml` / `scenes/bench.toml` by default, or anything you pass with `--scene`).
 
+## Quick start
+
+From the repository root, generate a scene from the included grading report and
+render a preview to check the pose, framing, and lighting. Use `python3` in
+place of `py` if that is how you launch Python.
+
+```sh
+py report_to_toml.py examples/702531654.pdf --no-chart --output scenes/gem_quickstart.toml
+cargo run --release -- --render --scene scenes/gem_quickstart.toml --preset preview --output preview.png
+```
+
+To render the finished gem still, switch to `gem-final`. Enable the Cargo
+feature to use [OIDN denoising](#build--run).
+
+```sh
+cargo run --release --features denoise -- --render --scene scenes/gem_quickstart.toml --preset gem-final --output gem.png
+```
+
+Use `final` for general-purpose renders and `reference` to inspect raw sampling
+noise and caustics. Without the Cargo feature, denoising presets produce raw
+output.
+
+For a short turntable check, pass `--animate` and give `--output` a directory.
+Omit `--frames 12` to render the full animation defined by the scene.
+
+```sh
+cargo run --release -- --render --scene scenes/gem_quickstart.toml --preset preview --animate --frames 12 --output renders/quickstart
+```
+
+Run `cargo run --release -- --render --help` for preset guidance and the full
+render option list.
+
 ## Example output
 
 ![Round brilliant diamond video rendered from its IGI grading report](examples/render_lg702531654.mp4)
@@ -22,7 +54,9 @@ cargo run --release -- --render [options]  # headless PNG render (--scene <path.
 cargo run --release -- --bench             # performance benchmark (scenes/bench.toml; pass another file to bench it)
 ```
 
-Optional `denoise` cargo feature (OIDN, bundles its own binaries — no system install needed):
+The optional `denoise` Cargo feature uses an Open Image Denoise (OIDN)
+installation. Set `OIDN_DIR` to the installation directory. On Windows, make
+its `bin` directory available on `PATH` when running the renderer.
 
 ```sh
 cargo build --release --features denoise
@@ -30,40 +64,23 @@ cargo build --release --features denoise
 
 ### Settings files: `renderer.toml`, `--config`, `--preset`
 
-Render defaults live in a TOML file instead of a long command line. Precedence (lowest to
-highest): **built-in defaults < `renderer.toml` (auto-loaded from the working directory) or
-`--config PATH` < `--preset NAME` (= `presets/NAME.toml`) < explicit CLI flags.** So put your
-usual look in `renderer.toml` once, then render a series with almost no flags:
+Put settings you repeat across jobs in `renderer.toml` in the working directory.
+For example, after generating the quick-start scene, you could save its path
+and the size you want to render.
 
 ```toml
-# renderer.toml — every key optional; unknown keys are ignored
-samples = 64
-denoise = 1.0            # 0 skips OIDN; positive values need --features denoise
-spectral_bundles = 4     # k wavelengths per dispersive path (1-8; 1 = classic hero wavelength)
-seed = 0                 # RNG stream offset for independent renders (0 = default stream)
-exposure = 1.15
-firefly_clamp = 8.0
-photon_clamp = true     # false keeps rare bright caustic photons unclipped (high variance)
-aperture = 0.06
-focus_dist = 5.6651
-vignette = 0.40
-distortion = 0.05
-adaptive = false
-convergence_pct = 99.0
-min_samples = 128
-no_photon_map = false
-width = 960
-height = 600
-output = "out.png"
-scene = "scenes/702531654.toml"
-spin = 0.0
-tonemapper = "agx"       # agx | aces
+scene = "scenes/gem_quickstart.toml"
+width = 1080
+height = 1080
 ```
 
 ```sh
-rustracer --render --scene scenes/702531654.toml --preset final --output out.png
-# logs "Config: presets/final.toml  (preset final)"; any explicit flag still wins, e.g. --samples 8
+cargo run --release -- --render --preset preview --output preview.png
 ```
+
+Settings load from built-in defaults, then `renderer.toml` or `--config PATH`,
+then `--preset NAME`, and finally explicit CLI flags. Each layer overrides
+the previous one. Preset files live in `presets/`.
 
 ### Presets (shipped as readable files in `presets/`)
 
@@ -124,9 +141,6 @@ parentheses): `--firefly` (`firefly_clamp`),
 `min_samples`), `--no-photon-map` (`no_photon_map = true`), `--no-photon-clamp`
 (`photon_clamp = false`), `--spectral-bundles`
 (`spectral_bundles`), `--seed` (`seed`).
-
-Recommended workflow: render once with `--preset reference`, iterate with `--preset preview`, ship with
-`--preset final`, and check the result with `render_qa.py` (see Tools below).
 
 Headless rendering checks render settings and known output paths before
 building the photon map. Still images, PFM files, and caustic probe CSVs need

@@ -46,6 +46,38 @@ fn assert_preflight_error(command: &mut Command, error: &str) {
 }
 
 #[test]
+fn render_help_explains_presets_before_diagnostics() {
+    let exe = env!("CARGO_BIN_EXE_rustracer");
+    let general = Command::new(exe).arg("--help").output().unwrap();
+    assert!(general.status.success());
+    assert!(String::from_utf8_lossy(&general.stdout).contains("--render --help"));
+
+    let directory = test_directory();
+    for help in ["--help", "-h"] {
+        let render = Command::new(exe)
+            .args(["--render", "--config"])
+            .arg(directory.join("missing.toml"))
+            .arg(help)
+            .output()
+            .unwrap();
+        assert!(render.status.success(), "{:?}", render.stderr);
+        assert!(render.stderr.is_empty());
+        let help = String::from_utf8(render.stdout).unwrap();
+        let presets = help.find("CHOOSE A PRESET").unwrap();
+        let diagnostics = help.find("DIAGNOSTICS").unwrap();
+        assert!(presets < diagnostics);
+        let guide = &help[presets..diagnostics];
+        for preset in ["preview", "gem-final", "final", "reference"] {
+            assert!(guide
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(preset)));
+        }
+        assert!(help.contains("--caustic-probe-grid"));
+    }
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
 fn headless_render_rejects_invalid_outputs_before_tracing() {
     let directory = test_directory();
     let config = directory.join("renderer.toml");
