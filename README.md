@@ -128,6 +128,11 @@ parentheses): `--firefly` (`firefly_clamp`),
 Recommended workflow: render once with `--preset reference`, iterate with `--preset preview`, ship with
 `--preset final`, and check the result with `render_qa.py` (see Tools below).
 
+Headless rendering checks render settings and known output paths before
+building the photon map. Still images, PFM files, and caustic probe CSVs need
+an existing parent directory. Animation output directories are created as
+needed.
+
 Headless rendering exits with status 1 if OIDN fails or a requested output
 cannot be written. An animation stops on the first failed frame and keeps any
 frames it has already saved.

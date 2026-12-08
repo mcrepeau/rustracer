@@ -98,6 +98,20 @@ pub struct CausticQuad {
 }
 
 impl SceneData {
+    fn caustic_sun_direction(&self) -> Option<Vec3> {
+        match &self.background {
+            Background::Physical { sun_dir, .. } if sun_dir.y > 0.0 => Some(*sun_dir),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn active_caustic_sources(&self) -> Vec<PhotonSourceId> {
+        if !self.enable_caustics || self.caustic_num_photons == 0 {
+            return Vec::new();
+        }
+        self.caustic_sources(self.caustic_sun_direction().is_some())
+    }
+
     fn caustic_sources(&self, include_sun: bool) -> Vec<PhotonSourceId> {
         include_sun.then_some(PhotonSourceId::Sun).into_iter()
             .chain(self.background.env().map(|_| PhotonSourceId::Environment))
@@ -144,13 +158,7 @@ impl SceneData {
         let r   = self.caustic_gather_radius;
         let n   = self.caustic_num_photons;
         let world = Arc::clone(&self.world);
-        let sun = match &self.background {
-            Background::Physical { sun_dir, .. } if sun_dir.y > 0.0 => {
-                let radiance = self.background.eval(*sun_dir);
-                Some((*sun_dir, physical_sun_irradiance(radiance)))
-            }
-            _ => None,
-        };
+        let sun = self.caustic_sun_direction();
         let env = self.background.env();
         let sources = self.caustic_sources(sun.is_some());
         let authored_weights;
@@ -174,7 +182,8 @@ impl SceneData {
         let mut source_budget = || budgets.next().expect("one budget per source");
 
         let mut maps = Vec::with_capacity(sources.len());
-        if let Some((sun_dir, sun_irradiance)) = sun {
+        if let Some(sun_dir) = sun {
+            let sun_irradiance = physical_sun_irradiance(self.background.eval(sun_dir));
             maps.push(PhotonMap::build_seeded(
                 world.as_ref(), sun_dir, sun_irradiance, source_budget(), r, clamp_power, seed,
             ));

@@ -491,21 +491,7 @@ fn write_caustic_probe_grid(
     Ok((valid_points, rows))
 }
 
-fn run_render(args: RenderArgs) -> Result<(), String> {
-    if args.no_photon_map && args.caustic_weights.is_some() {
-        return Err("--caustic-weights requires photon mapping".into());
-    }
-    if let Some(path) = &args.caustic_pfm {
-        if args.animate || args.caustic_probe_grid.is_some() {
-            return Err("--caustic-pfm requires a still image render".into());
-        }
-        if args.linear_pfm.as_ref() == Some(path) || args.output.as_ref() == Some(path) {
-            return Err("--caustic-pfm requires a separate output path".into());
-        }
-    }
-    let mut scene = scene_file::load_with(&args.scene, args.spin).map_err(|e| {
-        format!("Failed to load '{}': {e}\nScenes are .toml files - e.g. --scene scenes/scene.toml", args.scene)
-    })?;
+fn build_render_photon_maps(args: &RenderArgs, scene: &mut SceneData) -> Result<Duration, String> {
     let scene_photons = scene.caustic_num_photons;
     if let Some(n) = args.caustic_num_photons {
         scene.caustic_num_photons = n;
@@ -513,6 +499,21 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         scene.caustic_num_photons = scene_photons.max(args.caustic_min_photons);
     }
     if let Some(r) = args.caustic_gather_radius { scene.caustic_gather_radius = r; }
+    let sources = if args.no_photon_map { Vec::new() } else { scene.active_caustic_sources() };
+    if let Some(source) = args.caustic_source {
+        if sources.is_empty() {
+            return Err("--caustic-source requires an enabled photon map".into());
+        }
+        if !sources.contains(&source) {
+            return Err(format!("Requested caustic source {source:?} is not active in this scene\nActive sources: {sources:?}"));
+        }
+    }
+    if args.caustic_probe_grid.is_some() && sources.is_empty() {
+        return Err("--caustic-probe-grid requires an enabled photon map".into());
+    }
+    if !sources.is_empty() && (!scene.caustic_gather_radius.is_finite() || scene.caustic_gather_radius <= 0.0) {
+        return Err("[caustics] gather_radius must be finite and greater than zero".into());
+    }
     let photon_map_build_time = if !args.no_photon_map {
         let build_start = Instant::now();
         let budgets = scene.rebuild_caustics_with_power_clamp_and_seed(
@@ -538,7 +539,64 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         }
         println!("Photon source: {source:?} only (all scene lighting retained)");
     }
+    Ok(photon_map_build_time)
+}
+
+fn validate_still_outputs(args: &RenderArgs, image_path: Option<&str>) -> Result<(), String> {
+    let mut destinations = Vec::new();
+    if let Some(path) = image_path {
+        destinations.push((path, output::validate_image_output(path)?));
+    }
+    for (path, label) in [
+        (args.linear_pfm.as_deref(), "linear radiance"),
+        (args.caustic_pfm.as_deref(), "mapped caustics"),
+    ] {
+        let Some(path) = path else { continue; };
+        let resolved = output::validate_output_file(path)
+            .map_err(|e| format!("Failed to save {label} '{path}': {e}"))?;
+        for (previous, target) in &destinations {
+            if target == &resolved || (cfg!(windows) && target.as_os_str().eq_ignore_ascii_case(resolved.as_os_str())) {
+                return Err(format!("Output paths must be separate: '{previous}' and '{path}' refer to the same file"));
+            }
+        }
+        destinations.push((path, resolved));
+    }
+    Ok(())
+}
+
+fn animation_frame_path(directory: &str, slug: &str, frame: u32) -> String {
+    format!("{directory}/{slug}_{frame:04}.png")
+}
+
+fn run_render(args: RenderArgs) -> Result<(), String> {
+    if args.no_photon_map && args.caustic_weights.is_some() {
+        return Err("--caustic-weights requires photon mapping".into());
+    }
+    if args.caustic_pfm.is_some() && (args.animate || args.caustic_probe_grid.is_some()) {
+        return Err("--caustic-pfm requires a still image render".into());
+    }
+    if args.linear_pfm.is_some() && (args.animate || args.caustic_probe_grid.is_some()) {
+        return Err("--linear-pfm currently supports still renders only".into());
+    }
+    if args.frames.is_some() && !args.animate {
+        return Err("--frames requires --animate".into());
+    }
+    if args.frames == Some(0) {
+        return Err("--frames must be greater than zero".into());
+    }
+    if args.animate && args.caustic_probe_grid.is_some() {
+        return Err("--caustic-probe-grid cannot be combined with --animate".into());
+    }
+    if args.spin.is_some_and(|spin| !spin.is_finite()) {
+        return Err("--spin must be finite".into());
+    }
+    let mut scene = scene_file::load_with(&args.scene, args.spin).map_err(|e| {
+        format!("Failed to load '{}': {e}\nScenes are .toml files - e.g. --scene scenes/scene.toml", args.scene)
+    })?;
     if let Some(grid) = &args.caustic_probe_grid {
+        output::validate_output_file(&grid.output)
+            .map_err(|e| format!("Caustic probe failed: cannot create '{}': {e}", grid.output))?;
+        build_render_photon_maps(&args, &mut scene)?;
         let photon_maps = scene.photon_map.as_deref()
             .ok_or("--caustic-probe-grid requires an enabled photon map")?;
         let (points, rows) = write_caustic_probe_grid(&scene, photon_maps, grid)
@@ -546,25 +604,49 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         println!("Wrote {rows} source irradiance samples at {points} receiver points to {}", grid.output);
         return Ok(());
     }
+    let n_px = args.width.checked_mul(args.height)
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|&count| count > 0 && count <= isize::MAX as usize / std::mem::size_of::<Color>())
+        .ok_or_else(|| format!("Invalid resolution {}×{}: use positive dimensions within the renderer's pixel limit", args.width, args.height))?;
+    for (name, value) in [
+        ("exposure", Some(args.exposure)),
+        ("convergence", Some(args.convergence_pct)),
+        ("firefly", Some(args.firefly.clamp)),
+        ("aperture", args.aperture),
+        ("focus-dist", args.focus_dist),
+        ("vignette", Some(args.vignette)),
+        ("distortion", Some(args.distortion)),
+    ] {
+        if value.is_some_and(|v| !v.is_finite()) {
+            return Err(format!("--{name} must be finite"));
+        }
+    }
+    if args.aperture.is_some_and(|v| v < 0.0) {
+        return Err("--aperture must be nonnegative".into());
+    }
+    if args.focus_dist.is_some_and(|v| v <= 0.0) {
+        return Err("--focus-dist must be greater than zero".into());
+    }
     if let Some(a) = args.aperture   { scene.cam_init.aperture = a; }
     if let Some(f) = args.focus_dist { scene.cam_init.focus_dist = f; }
 
     let uniform_samples = args.samples.unwrap_or(scene.max_samples);
+    if uniform_samples == 0 {
+        return Err("Sample count must be greater than zero (--samples or scene max_samples)".into());
+    }
     let strata      = compute_strata(uniform_samples);
-    let n_px        = (args.width * args.height) as usize;
     let aspect      = args.width as f32 / args.height as f32;
     let slug        = scene.name.to_lowercase().replace(' ', "_");
 
-    // Scene animations are opt-in so ordinary still renders use the authored
-    // camera. --frames only limits an animation explicitly enabled by --animate.
-    if args.frames.is_some() && !args.animate {
-        return Err("--frames requires --animate".into());
-    }
+    // Scene animations are opt-in so still renders use the authored camera.
     let scene_animation = scene.animation.take();
     if args.animate && scene_animation.is_none() {
         return Err("--animate requires a scene with an [animation] block".into());
     }
     let animation = if args.animate { scene_animation } else { None };
+    if animation.as_ref().is_some_and(|a| !(a.fps * a.duration).is_finite()) {
+        return Err("Animation FPS and duration must yield a finite frame count".into());
+    }
     let scene_frames = animation.as_ref().map_or(1u32, |a| a.total_frames().max(1));
     let total_frames = args.frames.map_or(scene_frames, |n| n.min(scene_frames).max(1));
     let is_anim = args.animate && animation.is_some();
@@ -575,9 +657,22 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
     });
     #[cfg(not(feature = "denoise"))]
     let gem_sampling: Option<GemSampling> = None;
-    if args.linear_pfm.is_some() && is_anim {
-        return Err("--linear-pfm currently supports still renders only".into());
+    let default_output = (args.output.is_none() && !is_anim && !args.adaptive && gem_sampling.is_none())
+        .then(|| output::still_image_path(scene.name, uniform_samples));
+    let still_output = args.output.as_deref().or(default_output.as_deref());
+    if let Some(directory) = animation_output {
+        if directory.is_empty() {
+            return Err("--output requires a nonempty animation directory".into());
+        }
+        std::fs::create_dir_all(directory)
+            .map_err(|e| format!("Failed to create animation output directory '{directory}': {e}"))?;
+        for frame in 0..total_frames {
+            output::validate_image_output(&animation_frame_path(directory, &slug, frame))?;
+        }
+    } else {
+        validate_still_outputs(&args, still_output)?;
     }
+    let photon_map_build_time = build_render_photon_maps(&args, &mut scene)?;
 
     // ── One-time header ───────────────────────────────────────────────────────
     let tm_name = if args.tonemapper == ToneMapper::AgX { "AgX" } else { "ACES" };
@@ -633,13 +728,6 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
     let convergence_pct = args.convergence_pct;
     // The first four progressive samples cover the four pixel quadrants.
     let min_samples     = args.min_samples.max(4);
-
-    // Animation frames are written into the output dir - make sure it exists
-    // (save_png does not create directories).
-    if let Some(out_dir) = animation_output {
-        std::fs::create_dir_all(out_dir)
-            .map_err(|e| format!("Failed to create animation output directory '{out_dir}': {e}"))?;
-    }
 
     for frame_idx in 0..total_frames {
         // ── Camera for this frame ─────────────────────────────────────────────
@@ -780,6 +868,16 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
         let raw: Vec<Color> = accumulator.iter().zip(&pixel_samples)
             .map(|(&color, &count)| color / count.max(1) as f32)
             .collect();
+        let frame_path = if let Some(directory) = animation_output {
+            animation_frame_path(directory, &slug, frame_idx)
+        } else if let Some(path) = still_output {
+            path.to_owned()
+        } else {
+            // Adaptive and gem sampling determine the filename's SPP at runtime.
+            let path = output::still_image_path(scene.name, actual_spp);
+            validate_still_outputs(&args, Some(&path))?;
+            path
+        };
         if let Some(path) = &args.linear_pfm {
             save_pfm(path, &raw, args.width, args.height)
                 .map_err(|e| format!("Failed to save linear radiance '{path}': {e}"))?;
@@ -824,9 +922,8 @@ fn run_render(args: RenderArgs) -> Result<(), String> {
 
         // Both paths use per-pixel-normalized radiance, so save with samples=1.
         let frame = apply_optics(&frame, args.width, args.height, args.vignette, args.distortion);
-        let frame_path = animation_output.map(|out_dir| format!("{out_dir}/{slug}_{frame_idx:04}.png"));
         save_png(&frame, 1, None, scene.name, args.width, args.height, args.exposure,
-                 args.tonemapper, Some(actual_spp), frame_path.as_deref().or(args.output.as_deref()))?;
+                 args.tonemapper, Some(actual_spp), Some(&frame_path))?;
     }
 
     if let Some(out_dir) = animation_output {

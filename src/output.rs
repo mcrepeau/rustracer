@@ -1,6 +1,7 @@
 use crate::vec3::Color;
-use image::{ImageBuffer, Rgb};
+use image::{ImageBuffer, ImageFormat, Rgb};
 use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum ToneMapper { Aces, AgX }
@@ -134,10 +135,9 @@ pub fn save_png(
     let path = if let Some(p) = output_path {
         p.to_string()
     } else {
-        let slug  = scene_name.to_lowercase().replace(' ', "_");
-        let label = spp_label.unwrap_or(samples);
-        format!("render_{}_{:04}spp.png", slug, label)
+        still_image_path(scene_name, spp_label.unwrap_or(samples))
     };
+    let format = image_output_format(&path)?;
     let img = ImageBuffer::from_fn(width, height, |x, y| {
         let i = (y * width + x) as usize;
         let n = pixel_samples.map_or(samples, |ps| ps[i]).max(1);
@@ -145,7 +145,6 @@ pub fn save_png(
         Rgb([r, g, b])
     });
     let write_image = || -> image::ImageResult<()> {
-        let format = image::ImageFormat::from_path(&path)?;
         let mut writer = BufWriter::new(std::fs::File::create(&path)?);
         img.write_to(&mut writer, format)?;
         writer.flush()?;
@@ -154,6 +153,57 @@ pub fn save_png(
     write_image().map_err(|e| format!("Failed to save image '{path}': {e}"))?;
     println!("Saved {path}");
     Ok(())
+}
+
+pub(crate) fn still_image_path(scene_name: &str, spp: u32) -> String {
+    let slug = scene_name.to_lowercase().replace(' ', "_");
+    format!("render_{slug}_{spp:04}spp.png")
+}
+
+fn image_output_format(path: &str) -> Result<ImageFormat, String> {
+    let format = ImageFormat::from_path(path)
+        .map_err(|e| format!("Failed to save image '{path}': {e}"))?;
+    if !format.writing_enabled() {
+        return Err(format!("Failed to save image '{path}': the encoder for {format:?} is unavailable"));
+    }
+    if matches!(format, ImageFormat::Hdr | ImageFormat::OpenExr | ImageFormat::Farbfeld) {
+        return Err(format!("Failed to save image '{path}': {format:?} does not support 8-bit RGB output"));
+    }
+    Ok(format)
+}
+
+pub(crate) fn validate_image_output(path: &str) -> Result<PathBuf, String> {
+    image_output_format(path)?;
+    validate_output_file(path).map_err(|e| format!("Failed to save image '{path}': {e}"))
+}
+
+/// Verify the parent and any existing file without creating or truncating output.
+/// The resolved path also lets callers catch aliases through relative paths and links.
+pub(crate) fn validate_output_file(path: &str) -> std::io::Result<PathBuf> {
+    use std::fs::{canonicalize, metadata, OpenOptions};
+    use std::io::{Error, ErrorKind};
+
+    if path.ends_with(std::path::MAIN_SEPARATOR) || path.ends_with('/') {
+        return Err(Error::new(ErrorKind::InvalidInput, "expected a file path"));
+    }
+    let path = Path::new(path);
+    let name = path.file_name()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "expected a file path"))?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if !metadata(parent)?.is_dir() {
+        return Err(Error::new(ErrorKind::NotADirectory, "output parent is not a directory"));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            if !metadata(path)?.is_file() {
+                return Err(Error::new(ErrorKind::InvalidInput, "output must be a regular file"));
+            }
+            OpenOptions::new().write(true).open(path)?;
+            canonicalize(path)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(canonicalize(parent)?.join(name)),
+        Err(e) => Err(e),
+    }
 }
 
 /// Save linear, per-pixel RGB radiance as a little-endian PFM image.
