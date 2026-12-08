@@ -1,0 +1,17 @@
+# Hero stills under a 4096 camera-sample cap per pixel.
+# When the gem mask is unavailable, use the full budget across the frame.
+samples = 4096
+adaptive = false
+spectral_bundles = 8
+no_photon_map = false
+photon_clamp = true
+denoise = 0.80
+firefly_clamp = 0
+tonemapper = "aces"
+# Refine mapped caustics at the scene's authored gather radius.
+caustic_min_photons = 32_000_000
+
+[gem_sampling]
+gem = 4096             # 64 x 64 strata on the gem and silhouette
+surroundings = 3969    # 63 x 63 strata for the floor, shadow, and caustics
+surroundings_denoise = 0.93
