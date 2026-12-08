@@ -87,10 +87,10 @@ Use each of `--config` and `--preset` at most once per render.
 
 | `--preset` | File | What it is |
 |---|---|---|
-| `preview` | `presets/preview.toml` | 32 spp, photon map off, OIDN blend 0.8 — fast composition/material iteration (~3 s on the 1080² gem render) |
-| `final` | `presets/final.toml` | 256 spp × 2 spectral bundles, OIDN blend 0.9, camera firefly clamp off, ACES — clean shipping stills (~64 s on the same render) |
+| `preview` | `presets/preview.toml` | 32 spp, photon map off, OIDN blend 0.8. Fast composition and material iteration. |
+| `final` | `presets/final.toml` | 256 spp × 2 spectral bundles, OIDN blend 0.9, camera firefly clamp off, ACES. General-purpose stills. |
 | `gem-final` | `presets/gem-final.toml` | 289 spp and 95% OIDN on the visible gem and its silhouette, 81 spp and 98% OIDN around it, 4 spectral bundles, camera firefly clamp off, ACES. |
-| `reference` | `presets/reference.toml` | 2048 spp × 1 bundle, no denoising, camera and photon power clamps off — noisy, high-variance caustic reference (~342 s on the same render) |
+| `reference` | `presets/reference.toml` | 2048 spp × 1 bundle, camera and photon power clamps off, raw output. Useful for inspecting sampling noise and caustics. |
 
 The shipped presets set their sampling mode, spectral bundles, denoising, and
 photon-map settings explicitly. Job settings such as image size and exposure
@@ -182,9 +182,8 @@ does not multiply the photon-build count, but each source receives fewer
 photons and may need a larger total budget for a similarly smooth estimate.
 Photon power clamping is enabled by default to limit rare extreme deposits; set
 `photon_clamp = false` (or pass `--no-photon-clamp`) for an unclamped caustic
-reference. The reference preset does this and leaves the image raw so denoising
-and clamping do not hide caustic variance. Timings above are from one 1080² gem
-render and vary by machine.
+reference. The reference preset does this and leaves the image raw so you can
+inspect caustic variance.
 
 For mixed-source diagnostics, `--caustic-source env`, `--caustic-source sun`,
 or `--caustic-source area:N` (zero-based `[[lights]]` index) keeps all scene
@@ -450,7 +449,7 @@ and bruted girdles use a smooth 64-sided shell. Set the gem material to
 
 ```
 py report_to_toml.py 625469899.pdf        # writes scenes/625469899.toml
-cargo run --release -- --scene scenes/625469899.toml
+cargo run --release --features denoise -- --render --scene scenes/625469899.toml --preset gem-final
 ```
 
 GIA import supports the English Natural Diamond Grading Report facsimile layout
@@ -476,7 +475,10 @@ the `assets/studio_small_09_8k.hdr` env map alone (`--env` to change) on a white
 The stone is staged in bright product lighting - a studio lightbox env map
 (`assets/studio_small_09_8k.hdr`, the purchased 8k lightbox HDR, default; `--env` switches) as the sole light source; `--lights` adds angled overhead softbox `[[lights]]` quads (geometric, so
 facets catch crisp streaks) over a pbr disk floor (radius 30), Blue Nile style —
-with caustics on (photon map: 2,000,000 photons with a tight gather radius, so the caustic stays a sharp bright flash at the contact point instead of a diffuse smudge). The env map is yawed `rotate_y = 270.0` by default so its key light sits overhead: the stone throws a compact shadow with the caustic concentrated right under the culet, not a soft blob offset to the side. Generated scenes are normalized so the stone's length is exactly 1 scene unit
+with caustics enabled. The generated scene supplies an 8M-photon budget and a
+gather radius of 3% of the stone's width. `gem-final` raises the budget to 16M.
+The default environment rotation of 270 degrees places the studio key overhead
+for a compact shadow. Generated scenes are normalized so the stone's length is exactly 1 scene unit
 (all distances, camera, photon radius derive from it); the scene also ships a
 ready-to-render `[animation]` / `[animation.orbit]` block derived from the fixed camera offset around the stone centre
 (look_at = stone centre, look_from = look_at + [2.5840, 2.1961, -4.5380],

@@ -388,27 +388,28 @@ compared with the analytic mean of 1.0.
 
 ## Pipeline
 
-- `report_to_toml.py` (IGI today, GIA planned) ingests a grading report PDF
-  and emits a complete scene TOML: gem from the reported proportions, chart
-  card / lights / camera framing, `[caustics]`, `rest_on`, orbit animation.
+- `report_to_toml.py` imports IGI electronic-copy reports and English GIA
+  round-brilliant Natural Diamond Grading Report facsimiles. The GIA path
+  uses Windows OCR for the proportions diagram. Both paths write scene TOML
+  with the gem proportions, staging, camera, caustic settings, resting pose,
+  and orbit animation.
 - Settings load in ascending precedence from built-in defaults, base config,
   preset, and explicit CLI flags. Shipped presets pin fixed sampling, spectral
   bundles, denoising, firefly clamping, and photon-map settings. A zero denoise
   strength clears any inherited request before the frame output stage.
 - Orbit and keyframe animations evaluate the camera once per frame.
   `spin_stills.py` sets a static gem rotation via `load_with` for each still.
-- `render_qa.py` is a manual artifact linter (black dots, fireflies, hue
-  outliers) and grader — it needs scipy and human judgement, and complements
-  (not replaces) the planned statistical regression baselines (ROADMAP.md).
+- `render_qa.py` flags artifacts such as black dots, fireflies, and hue outliers
+  for manual review of individual renders.
 
 ## Testing philosophy
 
 - Unit tests cover parsing, geometry, photon-map population and energy (including
   a seeded planar-mirror caustic checked against analytic floor irradiance), and
   placement contact (ray-cast assertions). They run in <1s and gate CI.
-- Rendering output has no regression guard yet — two real bugs (dead photon
-  map, mis-calibrated power clamp) shipped because nothing measured images.
-  The design for a false-negative-resistant statistical baseline test is in
-  ROADMAP.md (item 3).
+- `tests/render_baseline.rs` renders the benchmark scene and compares image
+  statistics against the committed 64×64 baseline. CI runs it on Linux as a
+  non-blocking job. Run it locally with
+  `cargo test --release --test render_baseline -- --ignored`.
 - `cargo check` must stay at **0 warnings** with and without
   `--features denoise`; the denoise feature (OIDN) is not built in CI.
